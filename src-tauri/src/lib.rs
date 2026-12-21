@@ -13,7 +13,7 @@ use crate::indexer::{
 use crate::state::SharedState;
 use rusqlite::params;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 use tauri::{Emitter, Manager};
 use tokio::sync::mpsc::unbounded_channel;
 
@@ -35,6 +35,9 @@ pub fn run() {
             let app_for_watch = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 while let Some(changed_path) = watch_rx.recv().await {
+                    if state_for_watch.worker_paused.load(Ordering::SeqCst) {
+                        continue;
+                    }
                     // Brief delay so newly written/downloaded files finish flushing to disk
                     tokio::time::sleep(std::time::Duration::from_millis(350)).await;
                     let st = Arc::clone(&state_for_watch);
@@ -64,14 +67,14 @@ pub fn run() {
             // Background ONNX DirectML Auto-Tagging worker
             spawn_background_worker(app.handle().clone(), Arc::clone(&shared_state));
 
-            // One-time background migration to upgrade already-indexed image palettes (dominant + accents) and 640px thumbnails
+            // One-time background migration to upgrade already-indexed image palettes and 640px WebP thumbnails
             let state_for_colors = Arc::clone(&shared_state);
             let app_for_colors = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let _ = tokio::task::spawn_blocking(move || {
                     let needs_upgrade = {
                         let conn = state_for_colors.db.lock();
-                        get_setting(&conn, "media_extras_v3")
+                        get_setting(&conn, "media_extras_v4_webp")
                             .ok()
                             .flatten()
                             .is_none()
@@ -92,6 +95,9 @@ pub fn run() {
                         mapped
                     };
                     for (img_id, fpath) in rows {
+                        if state_for_colors.worker_paused.load(Ordering::SeqCst) {
+                            return;
+                        }
                         let p = Path::new(&fpath);
                         if p.is_file() {
                             if let Ok((colors, thumb_path)) =
@@ -110,9 +116,9 @@ pub fn run() {
                     }
                     {
                         let conn = state_for_colors.db.lock();
-                        let _ = set_setting(&conn, "media_extras_v3", "1");
+                        let _ = set_setting(&conn, "media_extras_v4_webp", "1");
                     }
-                    let _ = app_for_colors.emit("library://image-added", 0i64);
+                    let _ = app_for_colors.emit("library://media-recomputed", 0i64);
                 })
                 .await;
             });
@@ -137,6 +143,9 @@ pub fn run() {
             commands::images::clear_batch_ocr,
             commands::images::get_tagging_queue_stats,
             commands::images::recompute_media_extras,
+            commands::images::reveal_in_explorer,
+            commands::images::copy_image_to_clipboard,
+            commands::images::trash_images,
             commands::tags::add_manual_tag,
             commands::tags::remove_image_tag,
             commands::tags::promote_suggestion_tag,
@@ -144,11 +153,13 @@ pub fn run() {
             commands::tags::promote_all_searchable_suggestions,
             commands::tags::autocomplete_tags,
             commands::search::query_images,
+            commands::search::find_similar_images,
             commands::search::get_smart_views,
             commands::search::save_smart_view,
             commands::search::delete_smart_view,
             commands::settings::get_tag_thresholds,
             commands::settings::set_tag_thresholds,
+            commands::settings::clear_library_database,
             commands::renamer::preview_batch_rename,
             commands::renamer::apply_batch_rename,
             commands::renamer::undo_batch_rename,

@@ -47,6 +47,22 @@ impl VectorIndex {
         self.ids.is_empty()
     }
 
+    pub fn clear(&mut self) {
+        self.ids.clear();
+        self.data.clear();
+        self.id_to_pos.clear();
+        self.dim = 0;
+    }
+
+    pub fn get_vector(&self, image_id: i64) -> Option<Vec<f32>> {
+        let &pos = self.id_to_pos.get(&image_id)?;
+        if self.dim == 0 {
+            return None;
+        }
+        let start = pos * self.dim;
+        Some(self.data[start..start + self.dim].to_vec())
+    }
+
     pub fn load_from_conn(&mut self, conn: &Connection) -> Result<usize> {
         self.ids.clear();
         self.data.clear();
@@ -144,5 +160,26 @@ impl VectorIndex {
             scored.truncate(top_k);
         }
         scored
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_vector_index_get_and_clear() {
+        let mut idx = VectorIndex::new();
+        idx.upsert(10, &[3.0, 4.0, 0.0]);
+        idx.upsert(20, &[0.0, 5.0, 0.0]);
+
+        let v10 = idx.get_vector(10).expect("vector 10 should exist");
+        assert!((v10[0] - 0.6).abs() < 1e-5);
+        assert!((v10[1] - 0.8).abs() < 1e-5);
+
+        idx.clear();
+        assert!(idx.is_empty());
+        assert_eq!(idx.len(), 0);
+        assert!(idx.get_vector(10).is_none());
     }
 }

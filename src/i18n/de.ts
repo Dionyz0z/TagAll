@@ -229,7 +229,38 @@ export const de: Record<string, string> = {
   "toast.renamedMany": "{count} Dateien erfolgreich umbenannt",
   "toast.batchUndone": "{count} Dateinamen wiederhergestellt",
   "toast.noModels": "Bitte zuerst mindestens ein KI-Modell in den Einstellungen laden",
+  "toast.imageCopied": "Bild in die Zwischenablage kopiert",
+  "toast.trashedOne": "1 Bild in den Papierkorb verschoben",
+  "toast.trashedMany": "{count} Bilder in den Papierkorb verschoben",
   "toast.error": "Fehler: {error}",
   "toast.renameError": "Fehler beim Umbenennen: {error}",
   "toast.undoError": "Undo fehlgeschlagen: {error}",
+
+  // Custom Titlebar
+  "titlebar.minimize": "Minimieren",
+  "titlebar.maximize": "Maximieren",
+  "titlebar.restore": "Wiederherstellen",
+  "titlebar.close": "Schließen",
+
+  // Context Menu
+  "ctx.copyImage": "Bild kopieren",
+  "ctx.findSimilar": "Ähnliche suchen (SigLIP 2)",
+  "ctx.showInExplorer": "Im Explorer zeigen",
+  "ctx.retag": "Neu taggen",
+  "ctx.retagMany": "Neu taggen ({count})",
+  "ctx.rename": "Umbenennen...",
+  "ctx.renameMany": "Umbenennen ({count})...",
+  "ctx.trash": "In den Papierkorb verschieben",
+  "ctx.trashMany": "{count} in den Papierkorb verschieben",
+
+  // Similar search chip
+  "search.similarTo": "Ähnlich zu: {name}",
+
+  // Clear DB (Settings -> Library)
+  "settings.clearDbTitle": "Bibliothek & Datenbank zurücksetzen",
+  "settings.clearDbDesc": "Stoppt laufende Worker/Watcher und leert alle verknüpften Ordner, Tags, Embeddings und den Thumbnail-Cache. Deine heruntergeladenen ONNX-Modelle bleiben unberührt.",
+  "settings.clearDbBtn": "Datenbank leeren...",
+  "settings.clearDbConfirm": "Ja, Bibliothek & Cache leeren",
+  "settings.clearDbClearing": "Leere Datenbank...",
+  "settings.clearDbDone": "Bibliothek und Thumbnail-Cache wurden geleert",
 };

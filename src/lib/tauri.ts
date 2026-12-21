@@ -16,9 +16,11 @@ import type {
   TagThresholds,
 } from "../types/models";
 
-export function toAssetUrl(filePath: string): string {
+export function toAssetUrl(filePath: string, cacheBust?: number): string {
   if (!filePath) return "";
-  return convertFileSrc(filePath);
+  const url = convertFileSrc(filePath);
+  if (!cacheBust) return url;
+  return url.includes("?") ? `${url}&v=${cacheBust}` : `${url}?v=${cacheBust}`;
 }
 
 export function formatBytes(bytes: number): string {
@@ -59,7 +61,7 @@ export const api = {
   rescanFolder: (folderId: number) =>
     invoke<ScanSummary>("rescan_watched_folder", { folderId }),
 
-  // Images
+  // Images & OS Integration
   getImageDetails: (imageId: number) =>
     invoke<ImageDetail | null>("get_image_details", { imageId }),
   updateImageMetadata: (
@@ -93,6 +95,12 @@ export const api = {
   getQueueStats: () => invoke<QueueStats>("get_tagging_queue_stats"),
   recomputeMediaExtras: (imageIds: number[] | null) =>
     invoke<number>("recompute_media_extras", { imageIds }),
+  revealInExplorer: (path: string) =>
+    invoke<void>("reveal_in_explorer", { path }),
+  copyImageToClipboard: (imageId: number) =>
+    invoke<void>("copy_image_to_clipboard", { imageId }),
+  trashImages: (imageIds: number[]) =>
+    invoke<number>("trash_images", { imageIds }),
 
   // Tags
   addManualTag: (imageId: number, tagName: string, category?: string) =>
@@ -117,16 +125,27 @@ export const api = {
   // Search & Smart Views
   queryImages: (params: SearchParams) =>
     invoke<SearchResponse>("query_images", { params }),
+  findSimilarImages: (
+    imageId: number,
+    folderId?: number | null,
+    hideNsfw = false
+  ) =>
+    invoke<SearchResponse>("find_similar_images", {
+      imageId,
+      folderId,
+      hideNsfw,
+    }),
   getSmartViews: () => invoke<SmartView[]>("get_smart_views"),
   saveSmartView: (name: string, queryJson: string, icon?: string) =>
     invoke<SmartView[]>("save_smart_view", { name, icon, queryJson }),
   deleteSmartView: (viewId: number) =>
     invoke<SmartView[]>("delete_smart_view", { viewId }),
 
-  // Settings
+  // Settings & Maintenance
   getTagThresholds: () => invoke<TagThresholds>("get_tag_thresholds"),
   setTagThresholds: (thresholds: TagThresholds) =>
     invoke<TagThresholds>("set_tag_thresholds", { thresholds }),
+  clearLibraryDatabase: () => invoke<void>("clear_library_database"),
 
   // Renamer
   previewBatchRename: (imageIds: number[], options: RenameOptions) =>

@@ -22,6 +22,7 @@ interface ImageCanvasProps {
   onNext: () => void;
   hasPrev: boolean;
   hasNext: boolean;
+  onContextMenuImage: (clientX: number, clientY: number) => void;
   onToast: (msg: string) => void;
 }
 
@@ -32,6 +33,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
   onNext,
   hasPrev,
   hasNext,
+  onContextMenuImage,
   onToast,
 }) => {
   const { t } = useI18n();
@@ -156,6 +158,11 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
           src={toAssetUrl(detail.filePath)}
           alt={detail.fileName}
           draggable={false}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onContextMenuImage(e.clientX, e.clientY);
+          }}
           className={`max-w-full max-h-[82vh] object-contain rounded shadow-2xl ${
             grayscale ? "grayscale" : ""
           }`}

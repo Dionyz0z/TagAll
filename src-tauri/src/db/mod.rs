@@ -4,7 +4,7 @@ pub mod vector_index;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -652,7 +652,7 @@ pub fn search_images(
     params_in: &SearchParams,
     semantic_scores: Option<&[(i64, f32)]>,
 ) -> Result<Vec<ImageSummary>> {
-    let limit = params_in.limit.unwrap_or(500).min(2000);
+    let limit = params_in.limit.unwrap_or(5000).min(25000);
 
     // Parse query tokens: -negated_tag, ocr:word, or normal terms
     let mut excluded_tags: Vec<String> = Vec::new();
@@ -838,33 +838,6 @@ pub fn search_images(
 
     if candidates.len() > limit {
         candidates.truncate(limit);
-    }
-
-    // Batch-populate top 5 tags for visible gallery cards
-    if !candidates.is_empty() {
-        let id_set: HashSet<i64> = candidates.iter().map(|c| c.id).collect();
-        let mut tag_map: HashMap<i64, Vec<String>> = HashMap::new();
-        let mut tag_stmt = conn.prepare(
-            "SELECT it.image_id, t.name
-             FROM image_tags it
-             JOIN tags t ON t.id = it.tag_id
-             WHERE it.status IN ('confirmed', 'searchable_suggestion')
-             ORDER BY CASE WHEN it.status = 'confirmed' THEN 0 ELSE 1 END, it.confidence DESC",
-        )?;
-        let tag_rows = tag_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-        for tr in tag_rows.flatten() {
-            if id_set.contains(&tr.0) {
-                let entry = tag_map.entry(tr.0).or_default();
-                if entry.len() < 5 {
-                    entry.push(tr.1);
-                }
-            }
-        }
-        for c in &mut candidates {
-            if let Some(tags) = tag_map.remove(&c.id) {
-                c.top_tags = tags;
-            }
-        }
     }
 
     Ok(candidates)

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, FileText, Loader2, Maximize2 } from "lucide-react";
 import { toAssetUrl } from "../lib/tauri";
 import { useI18n } from "../i18n";
@@ -12,14 +12,26 @@ interface ImageGridProps {
   selectedIds: Set<number>;
   thumbSize: number;
   blurNsfw: boolean;
+  mediaVersion: number;
   onSelectImage: (img: ImageSummary, multiToggle: boolean) => void;
   onOpenCanvas: (img: ImageSummary) => void;
+  onContextMenuImage: (clientX: number, clientY: number, img: ImageSummary) => void;
   onAddFolder: () => void;
   onClearSearch: () => void;
 }
 
 const GAP = 12;
 const FOOTER_HEIGHT = 30;
+const OVERSCAN_PX = 720;
+
+interface PositionedCard {
+  img: ImageSummary;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  imgHeight: number;
+}
 
 export const ImageGrid: React.FC<ImageGridProps> = ({
   images,
@@ -29,52 +41,116 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   selectedIds,
   thumbSize,
   blurNsfw,
+  mediaVersion,
   onSelectImage,
   onOpenCanvas,
+  onContextMenuImage,
   onAddFolder,
   onClearSearch,
 }) => {
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
-  const [containerWidth, setContainerWidth] = useState<number>(960);
+  const rafRef = useRef<number | null>(null);
+  const [innerWidth, setInnerWidth] = useState<number>(960);
+  const [viewportHeight, setViewportHeight] = useState<number>(800);
+  const [scrollTop, setScrollTop] = useState<number>(0);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const update = () => {
-      // Account for p-3.5 (14px * 2 = 28px) horizontal padding
-      setContainerWidth(Math.max(200, el.clientWidth - 28));
+    const updateSize = () => {
+      // p-3.5 = 14px horizontal padding on each side (28px total)
+      setInnerWidth(Math.max(200, el.clientWidth - 28));
+      setViewportHeight(Math.max(300, el.clientHeight));
     };
-    update();
-    const ro = new ResizeObserver(update);
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
   }, [images.length > 0]);
 
-  const columns = useMemo(() => {
+  const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    const nextTop = e.currentTarget.scrollTop;
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+    }
+    rafRef.current = requestAnimationFrame(() => {
+      setScrollTop(nextTop);
+      rafRef.current = null;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
+  const layout = useMemo(() => {
     const cols = Math.max(
       1,
-      Math.floor((containerWidth + GAP) / (thumbSize + GAP))
+      Math.floor((innerWidth + GAP) / (thumbSize + GAP))
     );
-    const colW = (containerWidth - GAP * (cols - 1)) / cols;
-    const colHeights = new Array<number>(cols).fill(0);
-    const buckets: ImageSummary[][] = Array.from({ length: cols }, () => []);
+    const colW = (innerWidth - GAP * (cols - 1)) / cols;
+    const colHeights = new Float64Array(cols);
+    const items: PositionedCard[] = new Array(images.length);
 
-    for (const img of images) {
+    for (let idx = 0; idx < images.length; idx++) {
+      const img = images[idx];
       let shortest = 0;
-      for (let i = 1; i < cols; i++) {
-        if (colHeights[i] < colHeights[shortest]) {
-          shortest = i;
+      for (let c = 1; c < cols; c++) {
+        if (colHeights[c] < colHeights[shortest]) {
+          shortest = c;
         }
       }
       const rawRatio =
         img.width > 0 && img.height > 0 ? img.height / img.width : 1;
       const ratio = Math.min(4, Math.max(0.25, rawRatio));
-      buckets[shortest].push(img);
-      colHeights[shortest] += colW * ratio + FOOTER_HEIGHT + GAP;
+      const imgHeight = Math.round(colW * ratio);
+      const cardHeight = imgHeight + FOOTER_HEIGHT;
+      const left = Math.round(shortest * (colW + GAP));
+      const top = Math.round(colHeights[shortest]);
+
+      items[idx] = {
+        img,
+        left,
+        top,
+        width: Math.round(colW),
+        height: cardHeight,
+        imgHeight,
+      };
+      colHeights[shortest] = top + cardHeight + GAP;
     }
-    return buckets;
-  }, [images, containerWidth, thumbSize]);
+
+    let maxH = 0;
+    for (let c = 0; c < cols; c++) {
+      if (colHeights[c] > maxH) maxH = colHeights[c];
+    }
+
+    return { items, totalHeight: Math.max(0, maxH - GAP) };
+  }, [images, innerWidth, thumbSize]);
+
+  // Clamp scroll position if a new filter shrinks totalHeight below current scrollTop
+  useEffect(() => {
+    const el = containerRef.current;
+    if (el && el.scrollTop > layout.totalHeight && layout.totalHeight > 0) {
+      el.scrollTop = 0;
+      setScrollTop(0);
+    }
+  }, [layout.totalHeight]);
+
+  const visibleItems = useMemo(() => {
+    const minY = scrollTop - OVERSCAN_PX;
+    const maxY = scrollTop + viewportHeight + OVERSCAN_PX;
+    const out: PositionedCard[] = [];
+    for (let i = 0; i < layout.items.length; i++) {
+      const card = layout.items[i];
+      if (card.top + card.height >= minY && card.top <= maxY) {
+        out.push(card);
+      }
+    }
+    return out;
+  }, [layout.items, scrollTop, viewportHeight]);
 
   if (images.length === 0) {
     return (
@@ -121,125 +197,134 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   return (
     <div
       ref={containerRef}
+      onScroll={handleScroll}
       className="flex-1 overflow-y-auto p-3.5 pb-20"
     >
-      <div className="flex items-start" style={{ gap: `${GAP}px` }}>
-        {columns.map((colImages, colIdx) => (
-          <div
-            key={colIdx}
-            className="flex-1 min-w-0 flex flex-col"
-            style={{ gap: `${GAP}px` }}
-          >
-            {colImages.map((img) => {
-              const isSelected = selectedIds.has(img.id);
-              const isActive = activeImageId === img.id;
-              const isNsfw =
-                img.rating === "explicit" || img.rating === "questionable";
-              const shouldBlur = blurNsfw && isNsfw;
-              const src = toAssetUrl(img.thumbnailPath || img.filePath);
-              const ratioStyle =
-                img.width > 0 && img.height > 0
-                  ? `${img.width} / ${img.height}`
-                  : "1 / 1";
+      <div
+        className="relative w-full"
+        style={{ height: `${layout.totalHeight}px` }}
+      >
+        {visibleItems.map((card) => {
+          const { img } = card;
+          const isSelected = selectedIds.has(img.id);
+          const isActive = activeImageId === img.id;
+          const isNsfw =
+            img.rating === "explicit" || img.rating === "questionable";
+          const shouldBlur = blurNsfw && isNsfw;
+          const src = toAssetUrl(
+            img.thumbnailPath || img.filePath,
+            mediaVersion
+          );
 
-              return (
-                <div
-                  key={img.id}
-                  onClick={(e) => onSelectImage(img, e.ctrlKey || e.metaKey)}
-                  onDoubleClick={() => onOpenCanvas(img)}
-                  className={`group relative rounded-lg overflow-hidden bg-[#17171a] transition-all cursor-pointer flex flex-col ${
-                    isActive
-                      ? "ring-2 ring-indigo-500"
-                      : isSelected
-                      ? "ring-2 ring-indigo-400/70"
-                      : "ring-1 ring-white/[0.05] hover:ring-white/[0.15]"
+          return (
+            <div
+              key={img.id}
+              style={{
+                position: "absolute",
+                left: `${card.left}px`,
+                top: `${card.top}px`,
+                width: `${card.width}px`,
+                height: `${card.height}px`,
+              }}
+              onClick={(e) => onSelectImage(img, e.ctrlKey || e.metaKey)}
+              onDoubleClick={() => onOpenCanvas(img)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onContextMenuImage(e.clientX, e.clientY, img);
+              }}
+              className={`group rounded-lg overflow-hidden bg-[#17171a] transition-shadow cursor-pointer flex flex-col ${
+                isActive
+                  ? "ring-2 ring-indigo-500"
+                  : isSelected
+                  ? "ring-2 ring-indigo-400/70"
+                  : "ring-1 ring-white/[0.05] hover:ring-white/[0.15]"
+              }`}
+            >
+              {/* Uncropped aspect-ratio WebP thumbnail viewport */}
+              <div
+                className="relative w-full overflow-hidden bg-[#111113]"
+                style={{ height: `${card.imgHeight}px` }}
+              >
+                <img
+                  src={src}
+                  alt={img.fileName}
+                  decoding="async"
+                  draggable={false}
+                  className={`w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02] ${
+                    shouldBlur ? "blur-xl scale-110" : ""
+                  }`}
+                />
+
+                {/* Multi-select checkbox */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectImage(img, true);
+                  }}
+                  title={t("grid.select")}
+                  className={`absolute top-2 left-2 w-5 h-5 rounded-md flex items-center justify-center border transition-opacity cursor-pointer ${
+                    isSelected
+                      ? "opacity-100 bg-indigo-600 border-indigo-400 text-white"
+                      : "opacity-0 group-hover:opacity-100 bg-black/60 border-white/30 text-transparent hover:border-white/70"
                   }`}
                 >
-                  {/* Exact aspect-ratio viewport — zero head cropping */}
-                  <div
-                    className="relative w-full overflow-hidden bg-[#111113]"
-                    style={{ aspectRatio: ratioStyle }}
-                  >
-                    <img
-                      src={src}
-                      alt={img.fileName}
-                      loading="lazy"
-                      className={`w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.02] ${
-                        shouldBlur ? "blur-xl scale-110" : ""
-                      }`}
-                    />
+                  <Check className="w-3 h-3" />
+                </button>
 
-                    {/* Multi-select checkbox */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectImage(img, true);
-                      }}
-                      title={t("grid.select")}
-                      className={`absolute top-2 left-2 w-5 h-5 rounded-md flex items-center justify-center border transition-opacity cursor-pointer ${
-                        isSelected
-                          ? "opacity-100 bg-indigo-600 border-indigo-400 text-white"
-                          : "opacity-0 group-hover:opacity-100 bg-black/60 border-white/30 text-transparent hover:border-white/70"
-                      }`}
-                    >
-                      <Check className="w-3 h-3" />
-                    </button>
+                {/* Expand to Detail Canvas */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenCanvas(img);
+                  }}
+                  title={t("grid.openCanvas")}
+                  className="absolute top-2 right-2 p-1 rounded-md bg-black/60 text-zinc-200 opacity-0 group-hover:opacity-100 hover:bg-black/80 transition-opacity cursor-pointer"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                </button>
 
-                    {/* Expand to Detail Canvas */}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenCanvas(img);
-                      }}
-                      title={t("grid.openCanvas")}
-                      className="absolute top-2 right-2 p-1 rounded-md bg-black/60 text-zinc-200 opacity-0 group-hover:opacity-100 hover:bg-black/80 transition-opacity cursor-pointer"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5" />
-                    </button>
-
-                    {/* Quiet Overlaid Badges */}
-                    <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between pointer-events-none">
-                      <div className="flex items-center gap-1">
-                        {img.tagStatus === "processing" && (
-                          <span className="px-1.5 py-0.5 rounded bg-indigo-600/90 text-[10px] text-white flex items-center gap-1">
-                            <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                            {t("grid.processing")}
-                          </span>
-                        )}
-                        {img.hasOcr && (
-                          <span className="px-1.5 py-0.5 rounded bg-black/70 text-sky-300 text-[9px] font-semibold flex items-center gap-0.5">
-                            <FileText className="w-2.5 h-2.5" />
-                            OCR
-                          </span>
-                        )}
-                        {isNsfw && (
-                          <span className="px-1.5 py-0.5 rounded bg-black/75 text-rose-300 text-[9px] font-semibold uppercase">
-                            NSFW
-                          </span>
-                        )}
-                      </div>
-                      {typeof img.score === "number" && img.score > 0 && (
-                        <span className="px-1.5 py-0.5 rounded bg-black/75 text-violet-200 text-[9px] font-mono">
-                          {img.score.toFixed(2)}
-                        </span>
-                      )}
-                    </div>
+                {/* Quiet Overlaid Badges */}
+                <div className="absolute bottom-1.5 left-1.5 right-1.5 flex items-center justify-between pointer-events-none">
+                  <div className="flex items-center gap-1">
+                    {img.tagStatus === "processing" && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-600/90 text-[10px] text-white flex items-center gap-1">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        {t("grid.processing")}
+                      </span>
+                    )}
+                    {img.hasOcr && (
+                      <span className="px-1.5 py-0.5 rounded bg-black/70 text-sky-300 text-[9px] font-semibold flex items-center gap-0.5">
+                        <FileText className="w-2.5 h-2.5" />
+                        OCR
+                      </span>
+                    )}
+                    {isNsfw && (
+                      <span className="px-1.5 py-0.5 rounded bg-black/75 text-rose-300 text-[9px] font-semibold uppercase">
+                        NSFW
+                      </span>
+                    )}
                   </div>
-
-                  {/* Clean single-line filename footer */}
-                  <div
-                    className="px-2.5 h-[30px] flex items-center text-[11px] text-zinc-300 truncate"
-                    title={img.fileName}
-                  >
-                    <span className="truncate">{img.fileName}</span>
-                  </div>
+                  {typeof img.score === "number" && img.score > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-black/75 text-violet-200 text-[9px] font-mono">
+                      {img.score.toFixed(2)}
+                    </span>
+                  )}
                 </div>
-              );
-            })}
-          </div>
-        ))}
+              </div>
+
+              {/* Clean single-line filename footer */}
+              <div
+                className="px-2.5 h-[30px] flex items-center text-[11px] text-zinc-300 truncate"
+                title={img.fileName}
+              >
+                <span className="truncate">{img.fileName}</span>
+              </div>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

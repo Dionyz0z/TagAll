@@ -229,7 +229,38 @@ export const en: Record<string, string> = {
   "toast.renamedMany": "Renamed {count} files",
   "toast.batchUndone": "Restored {count} filenames",
   "toast.noModels": "Please download or configure at least one AI model in Settings first",
+  "toast.imageCopied": "Image copied to clipboard",
+  "toast.trashedOne": "Moved 1 image to Recycle Bin",
+  "toast.trashedMany": "Moved {count} images to Recycle Bin",
   "toast.error": "Error: {error}",
   "toast.renameError": "Rename failed: {error}",
   "toast.undoError": "Undo failed: {error}",
+
+  // Custom Titlebar
+  "titlebar.minimize": "Minimize",
+  "titlebar.maximize": "Maximize",
+  "titlebar.restore": "Restore",
+  "titlebar.close": "Close",
+
+  // Context Menu
+  "ctx.copyImage": "Copy Image",
+  "ctx.findSimilar": "Find Similar (SigLIP 2)",
+  "ctx.showInExplorer": "Show in Explorer",
+  "ctx.retag": "Re-tag",
+  "ctx.retagMany": "Re-tag ({count})",
+  "ctx.rename": "Rename...",
+  "ctx.renameMany": "Rename ({count})...",
+  "ctx.trash": "Move to Recycle Bin",
+  "ctx.trashMany": "Move {count} to Recycle Bin",
+
+  // Similar search chip
+  "search.similarTo": "Similar to: {name}",
+
+  // Clear DB (Settings -> Library)
+  "settings.clearDbTitle": "Reset library & database",
+  "settings.clearDbDesc": "Stops active workers/watchers, clears all indexed folders, tags, embeddings, and cached thumbnails. Your downloaded ONNX models remain untouched.",
+  "settings.clearDbBtn": "Clear database...",
+  "settings.clearDbConfirm": "Yes, clear library & cache",
+  "settings.clearDbClearing": "Clearing...",
+  "settings.clearDbDone": "Library database and thumbnail cache cleared",
 };

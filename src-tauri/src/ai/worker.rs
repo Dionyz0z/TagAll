@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
@@ -140,8 +140,9 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
         }
 
         loop {
-            // Check if any model is installed and there is a pending image
-            let any_model_ready = state.has_any_installed_model();
+            // Check if worker is paused (e.g. during database reset) or if any model is installed
+            let is_paused = state.worker_paused.load(Ordering::SeqCst);
+            let any_model_ready = !is_paused && state.has_any_installed_model();
             let next_job: Option<(i64, String, bool, String)> = if any_model_ready {
                 let conn = state.db.lock();
                 let job = conn
@@ -188,6 +189,8 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
                 }
                 continue;
             };
+
+            state.worker_busy.store(true, Ordering::SeqCst);
 
             // Emit processing state
             {
@@ -257,6 +260,8 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
                     );
                 }
             }
+
+            state.worker_busy.store(false, Ordering::SeqCst);
 
             // Emit updated queue stats
             {

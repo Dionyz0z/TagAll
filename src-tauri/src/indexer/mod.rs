@@ -39,18 +39,21 @@ pub fn index_single_file(
         .unwrap_or_default();
     let disk_size = std::fs::metadata(file_path)?.len() as i64;
 
-    // Fast path: check if file_path already exists with identical size
+    // Fast path: check if file_path already exists with identical size AND valid .webp thumbnail on disk
     {
         let conn = db.lock();
-        let existing: Option<(i64, i64)> = conn
+        let existing: Option<(i64, i64, String)> = conn
             .query_row(
-                "SELECT id, file_size FROM images WHERE file_path = ?1",
+                "SELECT id, file_size, thumbnail_path FROM images WHERE file_path = ?1",
                 params![path_str],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        if let Some((id, existing_size)) = existing {
-            if existing_size == disk_size {
+        if let Some((id, existing_size, thumb_p)) = existing {
+            if existing_size == disk_size
+                && thumb_p.ends_with(".webp")
+                && Path::new(&thumb_p).is_file()
+            {
                 return Ok(Some((id, false)));
             }
         }

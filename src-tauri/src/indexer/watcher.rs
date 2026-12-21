@@ -60,4 +60,12 @@ impl FolderWatcher {
             let _ = self.watcher.lock().unwatch(&canonical);
         }
     }
+
+    pub fn unwatch_all(&self) {
+        let mut set = self.watched_paths.lock();
+        let mut watcher = self.watcher.lock();
+        for p in set.drain() {
+            let _ = watcher.unwatch(&p);
+        }
+    }
 }

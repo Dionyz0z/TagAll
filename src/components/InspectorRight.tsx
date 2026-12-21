@@ -13,7 +13,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, formatBytes } from "../lib/tauri";
 import { useI18n } from "../i18n";
 import type {
@@ -86,6 +86,7 @@ interface InspectorRightProps {
   detail: ImageDetail | null;
   renameOptions: RenameOptions;
   onDetailUpdated: (updated: ImageDetail | null) => void;
+  onMediaRecomputed: (updated: ImageDetail | null) => void;
   onImageRenamed: (imageId: number) => void;
   onClickTagSearch: (tag: string) => void;
   onToast: (msg: string) => void;
@@ -95,6 +96,7 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
   detail,
   renameOptions,
   onDetailUpdated,
+  onMediaRecomputed,
   onImageRenamed,
   onClickTagSearch,
   onToast,
@@ -229,16 +231,10 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
   };
 
   const handleRevealInExplorer = async () => {
-    const lastSep = Math.max(
-      detail.filePath.lastIndexOf("\\"),
-      detail.filePath.lastIndexOf("/")
-    );
-    const parentDir =
-      lastSep > 0 ? detail.filePath.slice(0, lastSep) : detail.filePath;
     try {
-      await openPath(parentDir);
-    } catch {
-      onToast(parentDir);
+      await api.revealInExplorer(detail.filePath);
+    } catch (err) {
+      onToast(t("toast.error", { error: String(err) }));
     }
   };
 
@@ -247,7 +243,7 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
     try {
       await api.recomputeMediaExtras([detail.id]);
       const refreshed = await api.getImageDetails(detail.id);
-      onDetailUpdated(refreshed);
+      onMediaRecomputed(refreshed);
       onToast(t("inspector.recomputed"));
     } catch (err) {
       onToast(t("toast.error", { error: String(err) }));

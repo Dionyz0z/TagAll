@@ -271,3 +271,147 @@ pub async fn recompute_media_extras(
     .await
     .map_err(|e| e.to_string())?
 }
+
+#[tauri::command]
+pub fn reveal_in_explorer(path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("File path is empty".to_string());
+    }
+
+    // Normalize slashes and strip extended-length UNC prefix (\\?\) which explorer.exe /select ignores
+    let normalized = trimmed
+        .replace('/', "\\")
+        .trim_start_matches(r"\\?\")
+        .to_string();
+    let p = Path::new(&normalized);
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        if p.exists() {
+            if p.is_file() {
+                std::process::Command::new("explorer.exe")
+                    .raw_arg(format!("/select,\"{normalized}\""))
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch Explorer: {e}"))?;
+            } else {
+                std::process::Command::new("explorer.exe")
+                    .raw_arg(format!("\"{normalized}\""))
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch Explorer: {e}"))?;
+            }
+            return Ok(());
+        }
+        if let Some(parent) = p.parent() {
+            if parent.exists() {
+                let parent_str = parent.to_string_lossy().replace('/', "\\");
+                std::process::Command::new("explorer.exe")
+                    .raw_arg(format!("\"{parent_str}\""))
+                    .spawn()
+                    .map_err(|e| format!("Failed to launch Explorer: {e}"))?;
+                return Ok(());
+            }
+        }
+        Err(format!("Path does not exist on disk: {normalized}"))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = p;
+        Err("Show in Explorer is only supported on Windows".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn copy_image_to_clipboard(
+    state: State<'_, Arc<SharedState>>,
+    image_id: i64,
+) -> Result<(), String> {
+    let file_path: String = {
+        let conn = state.db.lock();
+        conn.query_row(
+            "SELECT file_path FROM images WHERE id = ?1",
+            params![image_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("Image not found: {e}"))?
+    };
+
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let img = image::open(&file_path)
+            .map_err(|e| format!("Failed to decode image for clipboard: {e}"))?
+            .to_rgba8();
+        let (w, h) = img.dimensions();
+        let mut cb =
+            arboard::Clipboard::new().map_err(|e| format!("Clipboard unavailable: {e}"))?;
+        cb.set_image(arboard::ImageData {
+            width: w as usize,
+            height: h as usize,
+            bytes: std::borrow::Cow::Borrowed(img.as_raw()),
+        })
+        .map_err(|e| format!("Failed to copy image to clipboard: {e}"))?;
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn trash_images(
+    state: State<'_, Arc<SharedState>>,
+    image_ids: Vec<i64>,
+) -> Result<usize, String> {
+    if image_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let state_clone = Arc::clone(&state);
+    tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let mut targets: Vec<(i64, String, String)> = Vec::with_capacity(image_ids.len());
+        {
+            let conn = state_clone.db.lock();
+            for &id in &image_ids {
+                if let Ok(row) = conn.query_row(
+                    "SELECT id, file_path, thumbnail_path FROM images WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                ) {
+                    targets.push(row);
+                }
+            }
+        }
+
+        let mut trashed_ids = Vec::with_capacity(targets.len());
+        for (id, file_path, thumb_path) in targets {
+            let p = Path::new(&file_path);
+            if p.exists() {
+                trash::delete(p).map_err(|e| {
+                    format!("Failed to move '{}' to Recycle Bin: {e}", p.display())
+                })?;
+            }
+            if !thumb_path.is_empty() {
+                let _ = std::fs::remove_file(&thumb_path);
+            }
+            trashed_ids.push(id);
+        }
+
+        if !trashed_ids.is_empty() {
+            {
+                let conn = state_clone.db.lock();
+                for &id in &trashed_ids {
+                    let _ = conn.execute("DELETE FROM images_fts WHERE rowid = ?1", params![id]);
+                    let _ = conn.execute("DELETE FROM images WHERE id = ?1", params![id]);
+                }
+            }
+            let mut v = state_clone.vector_index.write();
+            for &id in &trashed_ids {
+                v.remove(id);
+            }
+        }
+
+        Ok(trashed_ids.len())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}

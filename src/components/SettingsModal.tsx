@@ -9,6 +9,7 @@ import {
   Loader2,
   RefreshCw,
   Sliders,
+  Trash2,
   X,
 } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -42,6 +43,7 @@ interface SettingsModalProps {
   onChangeModelsDir: (newPath: string) => void;
   onUnloadVram: () => void;
   onMediaExtrasRecomputed: (count: number) => void;
+  onDatabaseCleared: () => void;
   onToast: (msg: string) => void;
 }
 
@@ -58,6 +60,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeModelsDir,
   onUnloadVram,
   onMediaExtrasRecomputed,
+  onDatabaseCleared,
   onToast,
 }) => {
   const { lang, setLang, t } = useI18n();
@@ -65,12 +68,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [draftThresholds, setDraftThresholds] =
     useState<TagThresholds>(thresholds);
   const [recomputing, setRecomputing] = useState(false);
+  const [confirmClearDb, setConfirmClearDb] = useState(false);
+  const [clearingDb, setClearingDb] = useState(false);
   const debounceRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (open) {
       setTab(initialTab);
       setDraftThresholds(thresholds);
+      setConfirmClearDb(false);
     }
   }, [open, initialTab, thresholds]);
 
@@ -130,6 +136,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       onToast(t("toast.error", { error: String(err) }));
     } finally {
       setRecomputing(false);
+    }
+  };
+
+  const handleClearDatabase = async () => {
+    setClearingDb(true);
+    try {
+      await api.clearLibraryDatabase();
+      setConfirmClearDb(false);
+      onDatabaseCleared();
+      onToast(t("settings.clearDbDone"));
+    } catch (err) {
+      onToast(t("toast.error", { error: String(err) }));
+    } finally {
+      setClearingDb(false);
     }
   };
 
@@ -411,30 +431,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             {tab === "library" && (
-              <div className="space-y-4">
-                <div>
-                  <div className="text-sm font-medium text-zinc-100">
-                    {t("settings.libraryExtrasTitle")}
+              <div className="space-y-6">
+                <div className="space-y-3">
+                  <div>
+                    <div className="text-sm font-medium text-zinc-100">
+                      {t("settings.libraryExtrasTitle")}
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                      {t("settings.libraryExtrasDesc")}
+                    </p>
                   </div>
-                  <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
-                    {t("settings.libraryExtrasDesc")}
-                  </p>
+                  <button
+                    type="button"
+                    disabled={recomputing || clearingDb}
+                    onClick={handleRecomputeAll}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        recomputing ? "animate-spin" : ""
+                      }`}
+                    />
+                    {recomputing
+                      ? t("settings.recomputing")
+                      : t("settings.recomputeAll")}
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  disabled={recomputing}
-                  onClick={handleRecomputeAll}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${
-                      recomputing ? "animate-spin" : ""
-                    }`}
-                  />
-                  {recomputing
-                    ? t("settings.recomputing")
-                    : t("settings.recomputeAll")}
-                </button>
+
+                <div className="h-px bg-white/[0.06]" />
+
+                {/* Clear Database & Thumbnail Cache (keeps models/ intact) */}
+                <div className="p-4 rounded-xl bg-rose-950/20 border border-rose-500/20 space-y-3">
+                  <div>
+                    <div className="text-sm font-medium text-rose-200">
+                      {t("settings.clearDbTitle")}
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                      {t("settings.clearDbDesc")}
+                    </p>
+                  </div>
+
+                  {!confirmClearDb ? (
+                    <button
+                      type="button"
+                      disabled={clearingDb || recomputing}
+                      onClick={() => setConfirmClearDb(true)}
+                      className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 text-xs font-medium cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {t("settings.clearDbBtn")}
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={clearingDb}
+                        onClick={handleClearDatabase}
+                        className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        {clearingDb
+                          ? t("settings.clearDbClearing")
+                          : t("settings.clearDbConfirm")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={clearingDb}
+                        onClick={() => setConfirmClearDb(false)}
+                        className="px-3 py-2 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 text-xs cursor-pointer"
+                      >
+                        {t("common.cancel")}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             )}
           </div>

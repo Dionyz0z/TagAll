@@ -16,6 +16,7 @@ import type {
   TagThresholds,
   WorkerProgressPayload,
 } from "./types/models";
+import { TitleBar } from "./components/TitleBar";
 import { TopSearchBar } from "./components/TopSearchBar";
 import { SidebarLeft } from "./components/SidebarLeft";
 import { ImageGrid } from "./components/ImageGrid";
@@ -24,6 +25,7 @@ import { InspectorRight } from "./components/InspectorRight";
 import { SelectionBar } from "./components/SelectionBar";
 import { BatchRenameModal } from "./components/BatchRenameModal";
 import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
+import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 
 export const App: React.FC = () => {
   const { t } = useI18n();
@@ -37,6 +39,10 @@ export const App: React.FC = () => {
 
   const [query, setQuery] = useState("");
   const [semantic, setSemantic] = useState(false);
+  const [similarAnchor, setSimilarAnchor] = useState<{
+    id: number;
+    name: string;
+  } | null>(null);
   const [activeFolderId, setActiveFolderId] = useState<number | null>(null);
   const [activeSmartViewId, setActiveSmartViewId] = useState<number | null>(
     null
@@ -46,16 +52,18 @@ export const App: React.FC = () => {
   const [tagStatusFilter, setTagStatusFilter] = useState<string | null>(null);
   const [requiredTags, setRequiredTags] = useState<string[]>([]);
 
-  // Display preferences
+  // Display & Cache-Buster preferences
   const [blurNsfw, setBlurNsfw] = useState(false);
   const [hideNsfw, setHideNsfw] = useState(false);
   const [thumbSize, setThumbSize] = useState(210);
   const [viewMode, setViewMode] = useState<"grid" | "canvas">("grid");
+  const [mediaVersion, setMediaVersion] = useState<number>(() => Date.now());
 
-  // Selection & Detail Inspector
+  // Selection, Detail Inspector & Context Menu
   const [activeImageId, setActiveImageId] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [activeDetail, setActiveDetail] = useState<ImageDetail | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   // Worker & Settings / AI Models
   const [queueStats, setQueueStats] = useState<QueueStats>({
@@ -124,17 +132,19 @@ export const App: React.FC = () => {
   }, []);
 
   const runSearch = useCallback(async () => {
-    const res = await api.queryImages({
-      query,
-      semantic,
-      folderId: activeFolderId,
-      rating: ratingFilter,
-      hideNsfw,
-      hasOcr: hasOcrFilter,
-      tagStatus: tagStatusFilter,
-      requiredTags,
-      limit: 600,
-    });
+    const res = similarAnchor
+      ? await api.findSimilarImages(similarAnchor.id, activeFolderId, hideNsfw)
+      : await api.queryImages({
+          query,
+          semantic,
+          folderId: activeFolderId,
+          rating: ratingFilter,
+          hideNsfw,
+          hasOcr: hasOcrFilter,
+          tagStatus: tagStatusFilter,
+          requiredTags,
+          limit: 10000,
+        });
     setImages(res.images);
     setMissingEmbeddings(res.missingEmbeddings);
 
@@ -147,6 +157,7 @@ export const App: React.FC = () => {
       lastSemanticErrorRef.current = null;
     }
   }, [
+    similarAnchor,
     query,
     semantic,
     activeFolderId,
@@ -201,6 +212,13 @@ export const App: React.FC = () => {
         refreshSidebarMeta();
         runSearch();
       }),
+      listen<number>("library://media-recomputed", () => {
+        setMediaVersion(Date.now());
+        runSearch();
+        if (activeImageId !== null) {
+          api.getImageDetails(activeImageId).then(setActiveDetail);
+        }
+      }),
       listen<DownloadProgressEvent>("models://download-progress", (ev) => {
         setDownloadProgress(ev.payload);
       }),
@@ -246,6 +264,34 @@ export const App: React.FC = () => {
     setActiveImageId(img.id);
     setViewMode("canvas");
   };
+
+  const handleOpenContextMenu = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      imageId: number,
+      filePath: string,
+      fileName: string
+    ) => {
+      let targetIds: number[];
+      if (selectedIds.has(imageId) && selectedIds.size > 0) {
+        targetIds = Array.from(selectedIds);
+      } else {
+        setActiveImageId(imageId);
+        setSelectedIds(new Set([imageId]));
+        targetIds = [imageId];
+      }
+      setContextMenu({
+        x: clientX,
+        y: clientY,
+        imageId,
+        filePath,
+        fileName,
+        targetIds,
+      });
+    },
+    [selectedIds]
+  );
 
   const activeIndex = useMemo(
     () => images.findIndex((i) => i.id === activeImageId),
@@ -296,6 +342,7 @@ export const App: React.FC = () => {
   }, [activeFolderId, activeSmartViewId, folders, smartViews, t]);
 
   const hasActiveSearch =
+    similarAnchor !== null ||
     query.trim().length > 0 ||
     requiredTags.length > 0 ||
     activeFolderId !== null ||
@@ -307,6 +354,7 @@ export const App: React.FC = () => {
   const handleSelectSmartView = (sv: SmartView) => {
     try {
       const parsed = JSON.parse(sv.queryJson);
+      setSimilarAnchor(null);
       setActiveSmartViewId(sv.id);
       setActiveFolderId(parsed.folderId ?? null);
       setQuery(parsed.query ?? "");
@@ -323,6 +371,7 @@ export const App: React.FC = () => {
   };
 
   const handleResetAllFilters = () => {
+    setSimilarAnchor(null);
     setActiveFolderId(null);
     setActiveSmartViewId(null);
     setQuery("");
@@ -360,6 +409,35 @@ export const App: React.FC = () => {
     api.getQueueStats().then(setQueueStats);
   };
 
+  const handleTrashImages = async (ids: number[]) => {
+    if (ids.length === 0) return;
+    try {
+      const count = await api.trashImages(ids);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of ids) next.delete(id);
+        return next;
+      });
+      if (activeImageId !== null && ids.includes(activeImageId)) {
+        setActiveImageId(null);
+        setActiveDetail(null);
+        if (viewMode === "canvas") setViewMode("grid");
+      }
+      if (similarAnchor && ids.includes(similarAnchor.id)) {
+        setSimilarAnchor(null);
+      }
+      await refreshSidebarMeta();
+      await runSearch();
+      showToast(
+        count === 1
+          ? t("toast.trashedOne")
+          : t("toast.trashedMany", { count })
+      );
+    } catch (err) {
+      showToast(t("toast.error", { error: String(err) }));
+    }
+  };
+
   const handleDownloadModel = async (modelId: string) => {
     setDownloadingModelId(modelId);
     setDownloadProgress(null);
@@ -376,191 +454,269 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen flex bg-[#111113] text-[#e6e7eb] overflow-hidden">
-      {/* Left Navigation & Folders Rail */}
-      <SidebarLeft
-        folders={folders}
-        activeFolderId={activeFolderId}
-        onSelectFolder={(fid) => {
-          setActiveSmartViewId(null);
-          setRatingFilter(null);
-          setHasOcrFilter(null);
-          setTagStatusFilter(null);
-          setActiveFolderId(fid);
-        }}
-        onAddFolder={handleAddFolder}
-        onRescanFolder={async (fid) => {
-          const s = await api.rescanFolder(fid);
-          await refreshSidebarMeta();
-          await runSearch();
-          showToast(
-            t("toast.folderRescanned", { added: s.added, removed: s.removed })
-          );
-        }}
-        onRemoveFolder={async (fid) => {
-          const next = await api.removeFolder(fid);
-          setFolders(next);
-          if (activeFolderId === fid) setActiveFolderId(null);
-          await runSearch();
-        }}
-        onUpdateFolder={async (fid, autoTag, autoRename, tpl) => {
-          const next = await api.updateFolderSettings(
-            fid,
-            autoTag,
-            autoRename,
-            tpl
-          );
-          setFolders(next);
-        }}
-        smartViews={smartViews}
-        activeSmartViewId={activeSmartViewId}
-        onSelectSmartView={handleSelectSmartView}
-        onDeleteSmartView={async (vid) => {
-          const next = await api.deleteSmartView(vid);
-          setSmartViews(next);
-          if (activeSmartViewId === vid) handleResetAllFilters();
-        }}
-        onResetAllFilters={handleResetAllFilters}
-        topTags={topTags}
-        requiredTags={requiredTags}
-        onToggleTagFilter={(tag) => {
-          setRequiredTags((prev) =>
-            prev.includes(tag) ? prev.filter((tg) => tg !== tag) : [...prev, tag]
-          );
-        }}
-        queueStats={queueStats}
-        activeProvider={modelsOverview?.activeProvider || "DirectML"}
-        onQueueUntagged={async () => {
-          if (installedModelsCount === 0) {
-            setSettingsTab("models");
-            setShowSettings(true);
-            showToast(t("toast.noModels"));
-            return;
-          }
-          const cnt = await api.queueAllUntagged();
-          showToast(t("toast.queuedMany", { count: cnt }));
-          api.getQueueStats().then(setQueueStats);
-        }}
-        onCancelQueue={async () => {
-          const stopped = await api.cancelTaggingQueue();
-          showToast(t("toast.queueStopped", { count: stopped }));
-          api.getQueueStats().then(setQueueStats);
-          runSearch();
-        }}
-      />
+    <div
+      onContextMenu={(e) => {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") return;
+        e.preventDefault();
+      }}
+      className="h-screen w-screen flex flex-col bg-[#111113] text-[#e6e7eb] overflow-hidden"
+    >
+      {/* Custom Frameless Dark Titlebar */}
+      <TitleBar subtitle={locationTitle} />
 
-      {/* Center Column: Top Bar + Masonry Gallery OR Detail Canvas + Floating Selection Bar */}
-      <div className="relative flex-1 flex flex-col min-w-0 h-full">
-        <TopSearchBar
-          locationTitle={locationTitle}
-          query={query}
-          onQueryChange={setQuery}
-          semantic={semantic}
-          onSemanticChange={setSemantic}
-          requiredTags={requiredTags}
-          onRemoveRequiredTag={(tag) =>
-            setRequiredTags((prev) => prev.filter((tg) => tg !== tag))
-          }
-          onAddRequiredTag={(tag) =>
-            setRequiredTags((prev) =>
-              prev.includes(tag) ? prev : [...prev, tag]
-            )
-          }
-          blurNsfw={blurNsfw}
-          onBlurNsfwChange={setBlurNsfw}
-          hideNsfw={hideNsfw}
-          onHideNsfwChange={setHideNsfw}
-          thumbSize={thumbSize}
-          onThumbSizeChange={setThumbSize}
-          totalResults={images.length}
-          missingModels={installedModelsCount === 0}
-          missingEmbeddings={missingEmbeddings}
-          onTagView={() => handleTagIds(images.map((i) => i.id))}
-          onRenameView={() => setShowRenameModal(true)}
-          onOpenSettings={() => {
-            setSettingsTab(installedModelsCount === 0 ? "models" : "general");
-            setShowSettings(true);
+      {/* Main 3-Pane Workspace */}
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Left Navigation & Folders Rail */}
+        <SidebarLeft
+          folders={folders}
+          activeFolderId={activeFolderId}
+          onSelectFolder={(fid) => {
+            setActiveSmartViewId(null);
+            setRatingFilter(null);
+            setHasOcrFilter(null);
+            setTagStatusFilter(null);
+            setActiveFolderId(fid);
           }}
-          onSaveSmartView={handleSaveSmartView}
+          onAddFolder={handleAddFolder}
+          onRescanFolder={async (fid) => {
+            const s = await api.rescanFolder(fid);
+            await refreshSidebarMeta();
+            await runSearch();
+            showToast(
+              t("toast.folderRescanned", { added: s.added, removed: s.removed })
+            );
+          }}
+          onRemoveFolder={async (fid) => {
+            const next = await api.removeFolder(fid);
+            setFolders(next);
+            if (activeFolderId === fid) setActiveFolderId(null);
+            await runSearch();
+          }}
+          onUpdateFolder={async (fid, autoTag, autoRename, tpl) => {
+            const next = await api.updateFolderSettings(
+              fid,
+              autoTag,
+              autoRename,
+              tpl
+            );
+            setFolders(next);
+          }}
+          smartViews={smartViews}
+          activeSmartViewId={activeSmartViewId}
+          onSelectSmartView={handleSelectSmartView}
+          onDeleteSmartView={async (vid) => {
+            const next = await api.deleteSmartView(vid);
+            setSmartViews(next);
+            if (activeSmartViewId === vid) handleResetAllFilters();
+          }}
+          onResetAllFilters={handleResetAllFilters}
+          topTags={topTags}
+          requiredTags={requiredTags}
+          onToggleTagFilter={(tag) => {
+            setSimilarAnchor(null);
+            setRequiredTags((prev) =>
+              prev.includes(tag)
+                ? prev.filter((tg) => tg !== tag)
+                : [...prev, tag]
+            );
+          }}
+          queueStats={queueStats}
+          activeProvider={modelsOverview?.activeProvider || "DirectML"}
+          onQueueUntagged={async () => {
+            if (installedModelsCount === 0) {
+              setSettingsTab("models");
+              setShowSettings(true);
+              showToast(t("toast.noModels"));
+              return;
+            }
+            const cnt = await api.queueAllUntagged();
+            showToast(t("toast.queuedMany", { count: cnt }));
+            api.getQueueStats().then(setQueueStats);
+          }}
+          onCancelQueue={async () => {
+            const stopped = await api.cancelTaggingQueue();
+            showToast(t("toast.queueStopped", { count: stopped }));
+            api.getQueueStats().then(setQueueStats);
+            runSearch();
+          }}
         />
 
-        {viewMode === "canvas" && activeDetail ? (
-          <ImageCanvas
-            detail={activeDetail}
-            onBackToGrid={() => setViewMode("grid")}
-            hasPrev={activeIndex > 0}
-            hasNext={activeIndex >= 0 && activeIndex < images.length - 1}
-            onPrev={() => {
-              if (activeIndex > 0) setActiveImageId(images[activeIndex - 1].id);
+        {/* Center Column: Top Bar + Virtualized Masonry Gallery OR Detail Canvas + Selection Bar */}
+        <div className="relative flex-1 flex flex-col min-w-0 h-full">
+          <TopSearchBar
+            locationTitle={locationTitle}
+            query={query}
+            onQueryChange={(q) => {
+              if (similarAnchor) setSimilarAnchor(null);
+              setQuery(q);
             }}
-            onNext={() => {
-              if (activeIndex >= 0 && activeIndex < images.length - 1) {
-                setActiveImageId(images[activeIndex + 1].id);
-              }
+            semantic={semantic}
+            onSemanticChange={(val) => {
+              if (similarAnchor) setSimilarAnchor(null);
+              setSemantic(val);
             }}
-            onToast={showToast}
+            requiredTags={requiredTags}
+            onRemoveRequiredTag={(tag) => {
+              setSimilarAnchor(null);
+              setRequiredTags((prev) => prev.filter((tg) => tg !== tag));
+            }}
+            onAddRequiredTag={(tag) => {
+              setSimilarAnchor(null);
+              setRequiredTags((prev) =>
+                prev.includes(tag) ? prev : [...prev, tag]
+              );
+            }}
+            similarAnchorName={similarAnchor?.name ?? null}
+            onClearSimilar={() => setSimilarAnchor(null)}
+            blurNsfw={blurNsfw}
+            onBlurNsfwChange={setBlurNsfw}
+            hideNsfw={hideNsfw}
+            onHideNsfwChange={setHideNsfw}
+            thumbSize={thumbSize}
+            onThumbSizeChange={setThumbSize}
+            totalResults={images.length}
+            missingModels={installedModelsCount === 0}
+            missingEmbeddings={missingEmbeddings}
+            onTagView={() => handleTagIds(images.map((i) => i.id))}
+            onRenameView={() => setShowRenameModal(true)}
+            onOpenSettings={() => {
+              setSettingsTab(installedModelsCount === 0 ? "models" : "general");
+              setShowSettings(true);
+            }}
+            onSaveSmartView={handleSaveSmartView}
           />
-        ) : (
-          <>
-            <ImageGrid
-              images={images}
-              hasFolders={folders.length > 0}
-              hasActiveSearch={hasActiveSearch}
-              activeImageId={activeImageId}
-              selectedIds={selectedIds}
-              thumbSize={thumbSize}
-              blurNsfw={blurNsfw}
-              onSelectImage={handleSelectImage}
-              onOpenCanvas={handleOpenCanvas}
-              onAddFolder={handleAddFolder}
-              onClearSearch={() => {
-                setQuery("");
-                setRequiredTags([]);
-              }}
-            />
 
-            <SelectionBar
-              selectedCount={selectedIds.size}
-              totalBytes={selectedTotalBytes}
-              onTagSelected={() => handleTagIds(Array.from(selectedIds))}
-              onRenameSelected={() => setShowRenameModal(true)}
-              onClearOcrSelected={async () => {
-                const ids = Array.from(selectedIds);
-                const cleared = await api.clearBatchOcr(ids);
-                showToast(t("toast.ocrBatchCleared", { count: cleared }));
-                runSearch();
-                if (activeImageId && selectedIds.has(activeImageId)) {
-                  api.getImageDetails(activeImageId).then(setActiveDetail);
+          {viewMode === "canvas" && activeDetail ? (
+            <ImageCanvas
+              detail={activeDetail}
+              onBackToGrid={() => setViewMode("grid")}
+              hasPrev={activeIndex > 0}
+              hasNext={activeIndex >= 0 && activeIndex < images.length - 1}
+              onPrev={() => {
+                if (activeIndex > 0)
+                  setActiveImageId(images[activeIndex - 1].id);
+              }}
+              onNext={() => {
+                if (activeIndex >= 0 && activeIndex < images.length - 1) {
+                  setActiveImageId(images[activeIndex + 1].id);
                 }
               }}
-              onSelectAll={() =>
-                setSelectedIds(new Set(images.map((i) => i.id)))
+              onContextMenuImage={(x, y) =>
+                handleOpenContextMenu(
+                  x,
+                  y,
+                  activeDetail.id,
+                  activeDetail.filePath,
+                  activeDetail.fileName
+                )
               }
-              onDeselectAll={() => setSelectedIds(new Set())}
+              onToast={showToast}
             />
-          </>
-        )}
+          ) : (
+            <>
+              <ImageGrid
+                images={images}
+                hasFolders={folders.length > 0}
+                hasActiveSearch={hasActiveSearch}
+                activeImageId={activeImageId}
+                selectedIds={selectedIds}
+                thumbSize={thumbSize}
+                blurNsfw={blurNsfw}
+                mediaVersion={mediaVersion}
+                onSelectImage={handleSelectImage}
+                onOpenCanvas={handleOpenCanvas}
+                onContextMenuImage={(x, y, img) =>
+                  handleOpenContextMenu(x, y, img.id, img.filePath, img.fileName)
+                }
+                onAddFolder={handleAddFolder}
+                onClearSearch={() => {
+                  setSimilarAnchor(null);
+                  setQuery("");
+                  setRequiredTags([]);
+                }}
+              />
+
+              <SelectionBar
+                selectedCount={selectedIds.size}
+                totalBytes={selectedTotalBytes}
+                onTagSelected={() => handleTagIds(Array.from(selectedIds))}
+                onRenameSelected={() => setShowRenameModal(true)}
+                onClearOcrSelected={async () => {
+                  const ids = Array.from(selectedIds);
+                  const cleared = await api.clearBatchOcr(ids);
+                  showToast(t("toast.ocrBatchCleared", { count: cleared }));
+                  runSearch();
+                  if (activeImageId && selectedIds.has(activeImageId)) {
+                    api.getImageDetails(activeImageId).then(setActiveDetail);
+                  }
+                }}
+                onSelectAll={() =>
+                  setSelectedIds(new Set(images.map((i) => i.id)))
+                }
+                onDeselectAll={() => setSelectedIds(new Set())}
+              />
+            </>
+          )}
+        </div>
+
+        {/* Right Refern-Inspired Inspector Sidebar */}
+        <InspectorRight
+          detail={activeDetail}
+          renameOptions={renameOptions}
+          onDetailUpdated={(updated) => {
+            setActiveDetail(updated);
+            runSearch();
+            api.autocompleteTags(undefined, 80).then(setTopTags);
+          }}
+          onMediaRecomputed={(updated) => {
+            setMediaVersion(Date.now());
+            setActiveDetail(updated);
+            runSearch();
+          }}
+          onImageRenamed={(imgId) => {
+            api.getImageDetails(imgId).then(setActiveDetail);
+            runSearch();
+          }}
+          onClickTagSearch={(tag) => {
+            setSimilarAnchor(null);
+            setRequiredTags((prev) =>
+              prev.includes(tag) ? prev : [...prev, tag]
+            );
+          }}
+          onToast={showToast}
+        />
       </div>
 
-      {/* Right Refern-Inspired Inspector Sidebar */}
-      <InspectorRight
-        detail={activeDetail}
-        renameOptions={renameOptions}
-        onDetailUpdated={(updated) => {
-          setActiveDetail(updated);
-          runSearch();
-          api.autocompleteTags(undefined, 80).then(setTopTags);
+      {/* Custom Dark Right-Click Context Menu */}
+      <ContextMenu
+        menu={contextMenu}
+        onClose={() => setContextMenu(null)}
+        onCopyImage={async (imgId) => {
+          try {
+            await api.copyImageToClipboard(imgId);
+            showToast(t("toast.imageCopied"));
+          } catch (err) {
+            showToast(t("toast.error", { error: String(err) }));
+          }
         }}
-        onImageRenamed={(imgId) => {
-          api.getImageDetails(imgId).then(setActiveDetail);
-          runSearch();
+        onFindSimilar={(imgId, fileName) => {
+          setViewMode("grid");
+          setSimilarAnchor({ id: imgId, name: fileName });
         }}
-        onClickTagSearch={(tag) =>
-          setRequiredTags((prev) =>
-            prev.includes(tag) ? prev : [...prev, tag]
-          )
-        }
-        onToast={showToast}
+        onShowInExplorer={async (filePath) => {
+          try {
+            await api.revealInExplorer(filePath);
+          } catch (err) {
+            showToast(t("toast.error", { error: String(err) }));
+          }
+        }}
+        onRetag={(ids) => handleTagIds(ids)}
+        onRename={(ids) => {
+          setSelectedIds(new Set(ids));
+          setShowRenameModal(true);
+        }}
+        onTrash={handleTrashImages}
       />
 
       {/* Batch Booru Renamer Modal */}
@@ -617,11 +773,30 @@ export const App: React.FC = () => {
           showToast(t("settings.modelsVramFreed"));
         }}
         onMediaExtrasRecomputed={(count) => {
+          setMediaVersion(Date.now());
           showToast(t("settings.recomputeDone", { count }));
           runSearch();
           if (activeImageId) {
             api.getImageDetails(activeImageId).then(setActiveDetail);
           }
+        }}
+        onDatabaseCleared={async () => {
+          setSimilarAnchor(null);
+          setActiveFolderId(null);
+          setActiveSmartViewId(null);
+          setQuery("");
+          setRequiredTags([]);
+          setSelectedIds(new Set());
+          setActiveImageId(null);
+          setActiveDetail(null);
+          setImages([]);
+          setFolders([]);
+          setTopTags([]);
+          setLastBatchId(null);
+          setViewMode("grid");
+          setMediaVersion(Date.now());
+          await refreshSidebarMeta();
+          await runSearch();
         }}
         onToast={showToast}
       />

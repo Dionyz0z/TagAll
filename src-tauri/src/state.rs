@@ -5,7 +5,7 @@ use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
 use rusqlite::Connection;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{atomic::AtomicBool, Arc};
 use tokio::sync::{mpsc::UnboundedSender, Notify};
 
 pub struct SharedState {
@@ -14,6 +14,8 @@ pub struct SharedState {
     pub ai: Mutex<AiRuntime>,
     pub watcher: Arc<FolderWatcher>,
     pub worker_wake: Notify,
+    pub worker_paused: AtomicBool,
+    pub worker_busy: AtomicBool,
     pub thumb_dir: PathBuf,
     pub default_models_dir: PathBuf,
 }
@@ -63,6 +65,8 @@ impl SharedState {
             ai: Mutex::new(ai),
             watcher,
             worker_wake: Notify::new(),
+            worker_paused: AtomicBool::new(false),
+            worker_busy: AtomicBool::new(false),
             thumb_dir,
             default_models_dir,
         }))

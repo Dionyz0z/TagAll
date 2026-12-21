@@ -1,6 +1,6 @@
 use crate::db::{
-    count_missing_embeddings, list_smart_views, search_images, SearchParams, SearchResponse,
-    SmartView,
+    count_missing_embeddings, list_smart_views, search_images, vector_index::encode_f32_blob,
+    SearchParams, SearchResponse, SmartView,
 };
 use crate::state::SharedState;
 use rusqlite::params;
@@ -118,4 +118,104 @@ pub fn delete_smart_view(
     conn.execute("DELETE FROM smart_views WHERE id = ?1", params![view_id])
         .map_err(|e| e.to_string())?;
     list_smart_views(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn find_similar_images(
+    state: State<'_, Arc<SharedState>>,
+    image_id: i64,
+    folder_id: Option<i64>,
+    hide_nsfw: bool,
+) -> Result<SearchResponse, String> {
+    // 1. Check in-memory VectorIndex first
+    let mut anchor_vec = state.vector_index.read().get_vector(image_id);
+
+    // 2. If missing, try computing it on the fly with SigLIP 2
+    if anchor_vec.is_none() {
+        let file_path_opt: Option<String> = {
+            let conn = state.db.lock();
+            conn.query_row(
+                "SELECT file_path FROM images WHERE id = ?1",
+                params![image_id],
+                |r| r.get(0),
+            )
+            .ok()
+        };
+
+        if let Some(fpath) = file_path_opt {
+            let state_clone = Arc::clone(&state);
+            let computed = tokio::task::spawn_blocking(move || -> Result<Option<Vec<f32>>, String> {
+                let img = image::open(&fpath).map_err(|e| format!("Failed to decode image: {e}"))?;
+                let mut ai = state_clone.ai.lock();
+                let Some(siglip) = ai.ensure_siglip2().map_err(|e| e.to_string())? else {
+                    return Ok(None);
+                };
+                let emb = siglip.encode_image(&img).map_err(|e| e.to_string())?;
+                Ok(Some(emb))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+
+            if let Some(emb) = computed {
+                let blob = encode_f32_blob(&emb);
+                {
+                    let conn = state.db.lock();
+                    let _ = conn.execute(
+                        "INSERT INTO image_embeddings (image_id, dim, vector)
+                         VALUES (?1, ?2, ?3)
+                         ON CONFLICT(image_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
+                        params![image_id, emb.len() as i64, blob],
+                    );
+                }
+                state.vector_index.write().upsert(image_id, &emb);
+                anchor_vec = Some(emb);
+            }
+        }
+    }
+
+    let Some(q_vec) = anchor_vec else {
+        return Ok(SearchResponse {
+            images: Vec::new(),
+            semantic_active: false,
+            semantic_error: Some(
+                "SigLIP 2 Base model is required for Find Similar. Configure it in Settings → AI Models."
+                    .to_string(),
+            ),
+            missing_embeddings: 0,
+        });
+    };
+
+    let raw_hits = state.vector_index.read().search(&q_vec, 250, f32::MIN);
+    let second_best = raw_hits
+        .iter()
+        .find(|&&(id, _)| id != image_id)
+        .map(|&(_, s)| s)
+        .or_else(|| raw_hits.first().map(|&(_, s)| s))
+        .unwrap_or(0.0);
+    let cutoff = second_best - 0.14;
+    let filtered_hits: Vec<(i64, f32)> = raw_hits
+        .into_iter()
+        .filter(|&(id, s)| id == image_id || s >= cutoff)
+        .collect();
+
+    let search_params = SearchParams {
+        query: String::new(),
+        semantic: true,
+        folder_id,
+        hide_nsfw,
+        limit: Some(250),
+        ..SearchParams::default()
+    };
+
+    let conn = state.db.lock();
+    let images =
+        search_images(&conn, &search_params, Some(&filtered_hits)).map_err(|e| e.to_string())?;
+    let missing_embeddings = count_missing_embeddings(&conn, &search_params).unwrap_or(0);
+
+    Ok(SearchResponse {
+        images,
+        semantic_active: true,
+        semantic_error: None,
+        missing_embeddings,
+    })
 }

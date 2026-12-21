@@ -409,25 +409,32 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
         .collect()
 }
 
-fn write_thumbnail_640(img: &DynamicImage, thumb_path: &Path) -> Result<()> {
-    if !thumb_path.exists() {
+fn write_thumbnail_640(img: &DynamicImage, thumb_path: &Path, force_overwrite: bool) -> Result<()> {
+    if force_overwrite || !thumb_path.exists() {
         let resized = img.thumbnail(640, 640);
         let rgb = composite_on_dark(&resized);
-        let mut out_file = File::create(thumb_path)?;
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_file, 88);
-        encoder.encode_image(&rgb)?;
+        let encoder = webp::Encoder::from_rgb(rgb.as_raw(), rgb.width(), rgb.height());
+        let webp_mem = encoder.encode(82.0);
+        std::fs::write(thumb_path, &*webp_mem)?;
     }
     Ok(())
+}
+
+fn cleanup_legacy_jpg_thumbs(thumb_dir: &Path, sha24: &str) {
+    let _ = std::fs::remove_file(thumb_dir.join(format!("{sha24}_640.jpg")));
+    let _ = std::fs::remove_file(thumb_dir.join(format!("{sha24}.jpg")));
 }
 
 pub fn regenerate_media_extras(path: &Path, thumb_dir: &Path) -> Result<(Vec<String>, PathBuf)> {
     let (sha256, _) = compute_sha256(path)?;
     std::fs::create_dir_all(thumb_dir)?;
-    let thumb_path = thumb_dir.join(format!("{}_640.jpg", &sha256[..24]));
+    let sha24 = &sha256[..24];
+    let thumb_path = thumb_dir.join(format!("{sha24}_640.webp"));
     let img = image::open(path)
         .with_context(|| format!("Failed to decode image: {}", path.display()))?;
     let dominant_colors = extract_dominant_colors(&img, 5);
-    write_thumbnail_640(&img, &thumb_path)?;
+    write_thumbnail_640(&img, &thumb_path, true)?;
+    cleanup_legacy_jpg_thumbs(thumb_dir, sha24);
     Ok((dominant_colors, thumb_path))
 }
 
@@ -435,12 +442,13 @@ pub fn inspect_and_prepare_media(path: &Path, thumb_dir: &Path) -> Result<MediaM
     let (sha256, file_size) = compute_sha256(path)?;
     std::fs::create_dir_all(thumb_dir)?;
 
-    let thumb_path = thumb_dir.join(format!("{}_640.jpg", &sha256[..24]));
+    let sha24 = &sha256[..24];
+    let thumb_path = thumb_dir.join(format!("{sha24}_640.webp"));
     let img = image::open(path)
         .with_context(|| format!("Failed to decode image: {}", path.display()))?;
     let (width, height) = img.dimensions();
     let dominant_colors = extract_dominant_colors(&img, 5);
-    write_thumbnail_640(&img, &thumb_path)?;
+    write_thumbnail_640(&img, &thumb_path, false)?;
 
     Ok(MediaMetadata {
         sha256,
@@ -510,5 +518,34 @@ mod tests {
             r > 150 && r > g.saturating_add(60)
         });
         assert!(has_red, "Expected red accent in palette, got: {colors:?}");
+    }
+
+    #[test]
+    fn test_webp_thumbnail_generation_and_force_overwrite() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src_path = tmp.path().join("sample.png");
+        let thumb_dir = tmp.path().join("thumbs");
+
+        let mut img = RgbaImage::new(1200, 800);
+        for p in img.pixels_mut() {
+            *p = Rgba([32, 128, 224, 255]);
+        }
+        img.save(&src_path).unwrap();
+
+        let meta = inspect_and_prepare_media(&src_path, &thumb_dir).unwrap();
+        assert!(
+            meta.thumbnail_path
+                .to_string_lossy()
+                .ends_with("_640.webp")
+        );
+        let bytes = std::fs::read(&meta.thumbnail_path).unwrap();
+        assert!(bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP");
+
+        // Write dummy content and verify regenerate_media_extras force-overwrites it
+        std::fs::write(&meta.thumbnail_path, b"stale").unwrap();
+        let (_, regen_path) = regenerate_media_extras(&src_path, &thumb_dir).unwrap();
+        assert_eq!(regen_path, meta.thumbnail_path);
+        let new_bytes = std::fs::read(&regen_path).unwrap();
+        assert!(new_bytes.starts_with(b"RIFF") && &new_bytes[8..12] == b"WEBP");
     }
 }

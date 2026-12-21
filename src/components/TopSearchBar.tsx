@@ -23,6 +23,8 @@ interface TopSearchBarProps {
   requiredTags: string[];
   onRemoveRequiredTag: (tag: string) => void;
   onAddRequiredTag: (tag: string) => void;
+  similarAnchorName?: string | null;
+  onClearSimilar?: () => void;
   blurNsfw: boolean;
   onBlurNsfwChange: (val: boolean) => void;
   hideNsfw: boolean;
@@ -47,6 +49,8 @@ export const TopSearchBar: React.FC<TopSearchBarProps> = ({
   requiredTags,
   onRemoveRequiredTag,
   onAddRequiredTag,
+  similarAnchorName,
+  onClearSimilar,
   blurNsfw,
   onBlurNsfwChange,
   hideNsfw,
@@ -127,6 +131,22 @@ export const TopSearchBar: React.FC<TopSearchBarProps> = ({
         {/* Center: Search Input with Segmented Tags | Meaning Control */}
         <div className="relative flex-1 max-w-2xl flex items-center bg-white/[0.05] focus-within:bg-white/[0.07] rounded-lg px-2.5 h-9 gap-1.5 transition-colors">
           <Search className="w-4 h-4 text-zinc-500 shrink-0" />
+
+          {similarAnchorName && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-violet-500/25 text-violet-100 text-[11px] font-medium shrink-0 max-w-[200px]">
+              <Sparkles className="w-3 h-3 shrink-0" />
+              <span className="truncate">
+                {t("search.similarTo", { name: similarAnchorName })}
+              </span>
+              <button
+                type="button"
+                onClick={onClearSimilar}
+                className="text-violet-200/70 hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          )}
 
           {requiredTags.map((tag) => (
             <span

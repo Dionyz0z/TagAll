@@ -125,23 +125,8 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
 
   return (
     <aside className="w-[252px] bg-[#17171a] border-r border-white/[0.06] flex flex-col h-full shrink-0 select-none">
-      {/* Brand Title */}
-      <div className="h-14 px-4 border-b border-white/[0.06] flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-indigo-500/20 flex items-center justify-center text-indigo-300 font-bold text-sm">
-            #
-          </div>
-          <span className="font-semibold text-[15px] tracking-tight text-zinc-100">
-            {t("app.name")}
-          </span>
-        </div>
-        <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400 font-mono">
-          ONNX
-        </span>
-      </div>
-
       {/* Scrollable Sections */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-3">
+      <div className="flex-1 overflow-y-auto px-2.5 py-3.5">
         {/* All Images + Smart Views */}
         <div>
           <div className="px-3 mb-2 text-[11px] font-medium uppercase tracking-wider text-zinc-500">

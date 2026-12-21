@@ -11,14 +11,17 @@ Local AI image tagger, hybrid search engine (tags, OCR & semantic meaning), and 
   2. **SigLIP 2 Base (`384×384`)**: Multilingual 768-D semantic search (English & German) + zero-shot tags for memes, screenshots, and photos.
   3. **PP-OCRv6s / Latin**: Local text recognition across 50 languages for memes, comics, speech bubbles, and screenshots (with per-line and full OCR deletion + single-letter noise filtering).
 - **Live Confidence Thresholds**: All AI predictions `≥ 0.15` are stored in SQLite. Adjust General & Character thresholds directly in **Settings → Tagging** to reclassify your entire library instantaneously via SQL without re-running ONNX.
-- **True Masonry Gallery**: Uses each image's real aspect ratio with 640px uncropped thumbnails so portrait images never get cropped.
-- **Perceptual Color Palette**: OkLab 3D-histogram clustering combining up to 3 dominant surface colors and up to 2 saturated accent colors (with 1-click single or library-wide recalculation).
+- **Virtualized Masonry Gallery**: True shortest-column masonry using each image's real aspect ratio, rendering compact `640px` uncropped `.webp` thumbnails with viewport virtualization (only visible cards mounted in the DOM) for smooth scrolling across thousands of images.
+- **Custom Dark Context Menu & OS Integration**:
+  - Frameless dark window titlebar with native minimize, maximize/restore, and close controls.
+  - Right-click any image for **Copy Image**, **Find Similar (SigLIP 2)**, **Show in Explorer**, **Re-tag**, **Rename**, and **Move to Recycle Bin**.
+- **Perceptual Color Palette**: OkLab 3D-histogram clustering combining up to 3 dominant surface colors and up to 2 saturated accent colors (with 1-click single or library-wide recalculation + cache-busted thumbnail refresh).
 - **Smart Booru Renamer with 1-Click Batch Undo**:
   - Rename single images or batches with live preview (e.g. `21009_1girl_animal_ears_bangs_black_hair_blush.png`).
   - Automatic redundant sub-tag removal (e.g. keeps `sharp_teeth`, drops redundant `teeth`) and optional character-tag exclusion.
   - Every rename batch is recorded with a `batch_id` for 1-click rollback.
-- **Settings & Languages**: Unified Settings modal (**General**, **AI Models**, **Tagging**, **Library**) with **English (default)** and **German (`Deutsch`)** interface languages.
-- **In-Place Folder Watching**: Keeps files in your existing folders with SHA-256 move/rename tracking and live filesystem watching.
+- **Settings, Library Reset & Languages**: Unified Settings modal (**General**, **AI Models**, **Tagging**, **Library**) with safe **Clear database** reset (leaves downloaded ONNX models untouched) and **English (default)** / **German (`Deutsch`)** interface languages.
+- **In-Place Folder Watching & Automated Releases**: Keeps files in your existing folders with SHA-256 move/rename tracking and live filesystem watching; ships a GitHub Actions release workflow (`.github/workflows/release.yml`) that builds Windows `.exe` / `.msi` installers on `v*` tags.
 
 ## Development & Tests
 
