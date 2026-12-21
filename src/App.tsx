@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./lib/tauri";
@@ -6,6 +7,7 @@ import { useI18n } from "./i18n";
 import type {
   DownloadProgressEvent,
   FolderRecord,
+  FolderScanProgressEvent,
   ImageDetail,
   ImageSummary,
   ModelsOverviewDto,
@@ -88,6 +90,12 @@ export const App: React.FC = () => {
   );
   const [downloadProgress, setDownloadProgress] =
     useState<DownloadProgressEvent | null>(null);
+  const [scanProgress, setScanProgress] =
+    useState<FolderScanProgressEvent | null>(null);
+  const lastScanRefreshRef = useRef<{ ts: number; added: number }>({
+    ts: 0,
+    added: 0,
+  });
 
   // Batch Renamer
   const [showRenameModal, setShowRenameModal] = useState(false);
@@ -222,6 +230,23 @@ export const App: React.FC = () => {
       listen<DownloadProgressEvent>("models://download-progress", (ev) => {
         setDownloadProgress(ev.payload);
       }),
+      listen<FolderScanProgressEvent>("library://scan-progress", (ev) => {
+        const p = ev.payload;
+        if (p.done) {
+          setScanProgress(null);
+          return;
+        }
+        setScanProgress(p);
+        const now = Date.now();
+        if (
+          p.added > lastScanRefreshRef.current.added &&
+          now - lastScanRefreshRef.current.ts >= 900
+        ) {
+          lastScanRefreshRef.current = { ts: now, added: p.added };
+          api.listFolders().then(setFolders);
+          runSearch();
+        }
+      }),
     ];
 
     return () => {
@@ -236,6 +261,18 @@ export const App: React.FC = () => {
       title: t("sidebar.addFolder"),
     });
     if (typeof picked !== "string" || !picked.trim()) return;
+    const shortName =
+      picked.split(/[\\/]/).filter(Boolean).pop() || picked.trim();
+    lastScanRefreshRef.current = { ts: Date.now(), added: 0 };
+    setScanProgress({
+      folderId: 0,
+      folderName: shortName,
+      processed: 0,
+      total: 0,
+      added: 0,
+      currentFile: "",
+      done: false,
+    });
     try {
       const res = await api.addFolder(picked, false, false);
       await refreshSidebarMeta();
@@ -243,8 +280,15 @@ export const App: React.FC = () => {
       showToast(t("toast.folderAdded", { count: res.scan.added }));
     } catch (err) {
       showToast(t("toast.error", { error: String(err) }));
+    } finally {
+      setScanProgress(null);
     }
   };
+
+  const handleUnloadVram = useCallback(async () => {
+    await api.unloadVramModels();
+    showToast(t("settings.modelsVramFreed"));
+  }, [showToast, t]);
 
   const handleSelectImage = (img: ImageSummary, multiToggle: boolean) => {
     setActiveImageId(img.id);
@@ -480,12 +524,36 @@ export const App: React.FC = () => {
           }}
           onAddFolder={handleAddFolder}
           onRescanFolder={async (fid) => {
-            const s = await api.rescanFolder(fid);
-            await refreshSidebarMeta();
-            await runSearch();
-            showToast(
-              t("toast.folderRescanned", { added: s.added, removed: s.removed })
-            );
+            const folderObj = folders.find((f) => f.id === fid);
+            const shortName =
+              folderObj?.path.split(/[\\/]/).filter(Boolean).pop() ||
+              folderObj?.path ||
+              "";
+            lastScanRefreshRef.current = { ts: Date.now(), added: 0 };
+            setScanProgress({
+              folderId: fid,
+              folderName: shortName,
+              processed: 0,
+              total: 0,
+              added: 0,
+              currentFile: "",
+              done: false,
+            });
+            try {
+              const s = await api.rescanFolder(fid);
+              await refreshSidebarMeta();
+              await runSearch();
+              showToast(
+                t("toast.folderRescanned", {
+                  added: s.added,
+                  removed: s.removed,
+                })
+              );
+            } catch (err) {
+              showToast(t("toast.error", { error: String(err) }));
+            } finally {
+              setScanProgress(null);
+            }
           }}
           onRemoveFolder={async (fid) => {
             const next = await api.removeFolder(fid);
@@ -540,6 +608,8 @@ export const App: React.FC = () => {
             api.getQueueStats().then(setQueueStats);
             runSearch();
           }}
+          onUnloadVram={handleUnloadVram}
+          scanProgress={scanProgress}
         />
 
         {/* Center Column: Top Bar + Virtualized Masonry Gallery OR Detail Canvas + Selection Bar */}
@@ -587,6 +657,70 @@ export const App: React.FC = () => {
             onSaveSmartView={handleSaveSmartView}
           />
 
+          {scanProgress && (
+            <div className="relative px-5 py-2.5 bg-[#171722] border-b border-indigo-500/20 flex items-center justify-between gap-4 shrink-0 overflow-hidden">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
+                <span className="text-xs font-medium text-zinc-100 truncate">
+                  {scanProgress.total > 0
+                    ? t("scan.progress", {
+                        name: scanProgress.folderName,
+                        processed: scanProgress.processed,
+                        total: scanProgress.total,
+                      })
+                    : t("scan.discovering", {
+                        name: scanProgress.folderName,
+                      })}
+                </span>
+                {scanProgress.added > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 text-[10px] font-medium shrink-0">
+                    {t("scan.addedCount", { count: scanProgress.added })}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 min-w-0">
+                {scanProgress.currentFile && (
+                  <span className="text-[11px] font-mono text-zinc-400 truncate max-w-[260px]">
+                    {scanProgress.currentFile}
+                  </span>
+                )}
+                {scanProgress.total > 0 && (
+                  <span className="text-[11px] font-mono text-indigo-300 shrink-0">
+                    {Math.min(
+                      100,
+                      Math.round(
+                        (scanProgress.processed / scanProgress.total) * 100
+                      )
+                    )}
+                    %
+                  </span>
+                )}
+              </div>
+
+              <div className="absolute inset-x-0 bottom-0 h-[2px] bg-white/[0.06]">
+                <div
+                  className={`h-full bg-indigo-400 transition-all duration-150 ${
+                    scanProgress.total === 0 ? "w-1/3 animate-pulse" : ""
+                  }`}
+                  style={
+                    scanProgress.total > 0
+                      ? {
+                          width: `${Math.min(
+                            100,
+                            Math.round(
+                              (scanProgress.processed / scanProgress.total) *
+                                100
+                            )
+                          )}%`,
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            </div>
+          )}
+
           {viewMode === "canvas" && activeDetail ? (
             <ImageCanvas
               detail={activeDetail}
@@ -624,6 +758,7 @@ export const App: React.FC = () => {
                 thumbSize={thumbSize}
                 blurNsfw={blurNsfw}
                 mediaVersion={mediaVersion}
+                isScanning={Boolean(scanProgress)}
                 onSelectImage={handleSelectImage}
                 onOpenCanvas={handleOpenCanvas}
                 onContextMenuImage={(x, y, img) =>
@@ -768,10 +903,7 @@ export const App: React.FC = () => {
           setModelsOverview(updated);
           showToast(t("settings.modelsDirUpdated"));
         }}
-        onUnloadVram={async () => {
-          await api.unloadVramModels();
-          showToast(t("settings.modelsVramFreed"));
-        }}
+        onUnloadVram={handleUnloadVram}
         onMediaExtrasRecomputed={(count) => {
           setMediaVersion(Date.now());
           showToast(t("settings.recomputeDone", { count }));

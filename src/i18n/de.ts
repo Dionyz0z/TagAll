@@ -36,6 +36,13 @@ export const de: Record<string, string> = {
   "sidebar.tagAll": "Alle ({count})",
   "sidebar.tagAllTitle": "Alle {count} ungetaggten Bilder jetzt analysieren",
   "sidebar.queueStats": "{done} getaggt · {untagged} offen",
+  "sidebar.freeVram": "VRAM frei",
+  "sidebar.freeVramTitle": "KI-Modelle aus dem GPU-VRAM entladen",
+
+  // Folder scan live progress
+  "scan.discovering": "Scanne Ordner \"{name}\"...",
+  "scan.progress": "Indexiere \"{name}\" — {processed} / {total}",
+  "scan.addedCount": "+{count} neu",
 
   // Built-in smart views
   "views.ocr": "Memes & Text (OCR)",

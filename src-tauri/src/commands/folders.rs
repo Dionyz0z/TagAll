@@ -1,11 +1,11 @@
 use crate::db::{list_folders, FolderRecord};
-use crate::indexer::{scan_folder, ScanSummary};
+use crate::indexer::{scan_folder_with_progress, ScanSummary};
 use crate::state::SharedState;
 use rusqlite::params;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +22,7 @@ pub fn list_watched_folders(state: State<'_, Arc<SharedState>>) -> Result<Vec<Fo
 
 #[tauri::command]
 pub async fn add_watched_folder(
+    app: AppHandle,
     state: State<'_, Arc<SharedState>>,
     path: String,
     auto_tag: Option<bool>,
@@ -61,14 +62,18 @@ pub async fn add_watched_folder(
 
     let state_clone = Arc::clone(&state);
     let scan_path = folder_path.clone();
+    let app_clone = app.clone();
     let scan = tokio::task::spawn_blocking(move || {
-        scan_folder(
+        scan_folder_with_progress(
             &state_clone.db,
             &state_clone.vector_index,
             folder_id,
             &scan_path,
             auto_tag,
             &state_clone.thumb_dir,
+            |ev| {
+                let _ = app_clone.emit("library://scan-progress", &ev);
+            },
         )
     })
     .await
@@ -157,6 +162,7 @@ pub fn remove_watched_folder(
 
 #[tauri::command]
 pub async fn rescan_watched_folder(
+    app: AppHandle,
     state: State<'_, Arc<SharedState>>,
     folder_id: i64,
 ) -> Result<ScanSummary, String> {
@@ -171,14 +177,18 @@ pub async fn rescan_watched_folder(
     };
 
     let state_clone = Arc::clone(&state);
+    let app_clone = app.clone();
     let summary = tokio::task::spawn_blocking(move || {
-        scan_folder(
+        scan_folder_with_progress(
             &state_clone.db,
             &state_clone.vector_index,
             folder_id,
             std::path::Path::new(&path_str),
             auto_tag,
             &state_clone.thumb_dir,
+            |ev| {
+                let _ = app_clone.emit("library://scan-progress", &ev);
+            },
         )
     })
     .await

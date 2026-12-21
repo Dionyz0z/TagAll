@@ -13,6 +13,7 @@ interface ImageGridProps {
   thumbSize: number;
   blurNsfw: boolean;
   mediaVersion: number;
+  isScanning?: boolean;
   onSelectImage: (img: ImageSummary, multiToggle: boolean) => void;
   onOpenCanvas: (img: ImageSummary) => void;
   onContextMenuImage: (clientX: number, clientY: number, img: ImageSummary) => void;
@@ -42,6 +43,7 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   thumbSize,
   blurNsfw,
   mediaVersion,
+  isScanning = false,
   onSelectImage,
   onOpenCanvas,
   onContextMenuImage,
@@ -153,6 +155,14 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   }, [layout.items, scrollTop, viewportHeight]);
 
   if (images.length === 0) {
+    if (isScanning) {
+      return (
+        <div className="flex-1 flex flex-col items-center justify-center text-center p-8 text-zinc-400">
+          <Loader2 className="w-6 h-6 text-indigo-400 animate-spin mb-2.5" />
+          <div className="text-xs text-zinc-400">{t("common.loading")}</div>
+        </div>
+      );
+    }
     return (
       <div className="flex-1 flex flex-col items-center justify-center text-center p-8 text-zinc-400">
         {!hasFolders ? (

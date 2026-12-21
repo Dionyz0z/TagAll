@@ -21,6 +21,16 @@ export interface AddFolderResponse {
   scan: ScanSummary;
 }
 
+export interface FolderScanProgressEvent {
+  folderId: number;
+  folderName: string;
+  processed: number;
+  total: number;
+  added: number;
+  currentFile: string;
+  done: boolean;
+}
+
 export interface ImageSummary {
   id: number;
   folderId: number;

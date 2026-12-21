@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -19,6 +20,18 @@ pub struct ScanSummary {
     pub skipped: usize,
     pub removed: usize,
     pub new_image_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderScanProgressEvent {
+    pub folder_id: i64,
+    pub folder_name: String,
+    pub processed: usize,
+    pub total: usize,
+    pub added: usize,
+    pub current_file: String,
+    pub done: bool,
 }
 
 pub fn index_single_file(
@@ -144,32 +157,104 @@ pub fn scan_folder(
     auto_tag: bool,
     thumb_dir: &Path,
 ) -> Result<ScanSummary> {
+    scan_folder_with_progress(
+        db,
+        vec_index,
+        folder_id,
+        folder_path,
+        auto_tag,
+        thumb_dir,
+        |_| {},
+    )
+}
+
+pub fn scan_folder_with_progress<F>(
+    db: &Mutex<Connection>,
+    vec_index: &RwLock<VectorIndex>,
+    folder_id: i64,
+    folder_path: &Path,
+    auto_tag: bool,
+    thumb_dir: &Path,
+    mut on_progress: F,
+) -> Result<ScanSummary>
+where
+    F: FnMut(FolderScanProgressEvent),
+{
     let mut summary = ScanSummary::default();
     let mut seen_paths: HashSet<String> = HashSet::new();
+    let folder_name = folder_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| folder_path.to_string_lossy().to_string());
+
+    on_progress(FolderScanProgressEvent {
+        folder_id,
+        folder_name: folder_name.clone(),
+        processed: 0,
+        total: 0,
+        added: 0,
+        current_file: String::new(),
+        done: false,
+    });
 
     if folder_path.exists() {
-        for entry in WalkDir::new(folder_path)
+        let files: Vec<PathBuf> = WalkDir::new(folder_path)
             .follow_links(false)
             .into_iter()
             .filter_map(|e| e.ok())
-        {
-            let p = entry.path();
-            if p.is_file() && is_supported_image(p) {
-                seen_paths.insert(p.to_string_lossy().to_string());
-                match index_single_file(db, folder_id, auto_tag, p, thumb_dir) {
-                    Ok(Some((id, is_new))) => {
-                        if is_new {
-                            summary.added += 1;
-                            if auto_tag {
-                                summary.new_image_ids.push(id);
-                            }
-                        } else {
-                            summary.skipped += 1;
+            .filter(|e| e.path().is_file() && is_supported_image(e.path()))
+            .map(|e| e.into_path())
+            .collect();
+
+        let total = files.len();
+        on_progress(FolderScanProgressEvent {
+            folder_id,
+            folder_name: folder_name.clone(),
+            processed: 0,
+            total,
+            added: 0,
+            current_file: String::new(),
+            done: false,
+        });
+
+        let mut last_emit = Instant::now();
+        for (idx, p) in files.iter().enumerate() {
+            seen_paths.insert(p.to_string_lossy().to_string());
+            match index_single_file(db, folder_id, auto_tag, p, thumb_dir) {
+                Ok(Some((id, is_new))) => {
+                    if is_new {
+                        summary.added += 1;
+                        if auto_tag {
+                            summary.new_image_ids.push(id);
                         }
+                    } else {
+                        summary.skipped += 1;
                     }
-                    Ok(None) => {}
-                    Err(_) => {}
                 }
+                Ok(None) => {}
+                Err(_) => {}
+            }
+
+            let processed = idx + 1;
+            if idx == 0
+                || processed == total
+                || last_emit.elapsed() >= Duration::from_millis(75)
+            {
+                let current_file = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                on_progress(FolderScanProgressEvent {
+                    folder_id,
+                    folder_name: folder_name.clone(),
+                    processed,
+                    total,
+                    added: summary.added,
+                    current_file,
+                    done: false,
+                });
+                last_emit = Instant::now();
             }
         }
     }
@@ -202,6 +287,17 @@ pub fn scan_folder(
             summary.removed += 1;
         }
     }
+
+    let total_seen = seen_paths.len();
+    on_progress(FolderScanProgressEvent {
+        folder_id,
+        folder_name,
+        processed: total_seen,
+        total: total_seen,
+        added: summary.added,
+        current_file: String::new(),
+        done: true,
+    });
 
     Ok(summary)
 }
