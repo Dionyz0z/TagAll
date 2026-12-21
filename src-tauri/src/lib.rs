@@ -1,0 +1,158 @@
+pub mod ai;
+pub mod commands;
+pub mod db;
+pub mod indexer;
+pub mod renamer;
+pub mod state;
+
+use crate::ai::worker::spawn_background_worker;
+use crate::db::{get_setting, set_setting};
+use crate::indexer::{
+    find_matching_folder_for_path, index_single_file, media::extract_dominant_colors,
+};
+use crate::state::SharedState;
+use rusqlite::params;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tauri::{Emitter, Manager};
+use tokio::sync::mpsc::unbounded_channel;
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("./tagall_data"));
+
+            let (watch_tx, mut watch_rx) = unbounded_channel::<PathBuf>();
+            let shared_state = SharedState::initialize(app_data_dir, watch_tx)?;
+
+            // Background listener for live file-system watcher events
+            let state_for_watch = Arc::clone(&shared_state);
+            let app_for_watch = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while let Some(changed_path) = watch_rx.recv().await {
+                    // Brief delay so newly written/downloaded files finish flushing to disk
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    let st = Arc::clone(&state_for_watch);
+                    let app_h = app_for_watch.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let folder_match = {
+                            let conn = st.db.lock();
+                            find_matching_folder_for_path(&conn, &changed_path).unwrap_or(None)
+                        };
+                        if let Some((folder_id, auto_tag, _auto_rename, _tpl)) = folder_match {
+                            if let Ok(Some((img_id, is_new))) =
+                                index_single_file(&st.db, folder_id, auto_tag, &changed_path, &st.thumb_dir)
+                            {
+                                if is_new {
+                                    let _ = app_h.emit("library://image-added", img_id);
+                                    if auto_tag {
+                                        st.worker_wake.notify_one();
+                                    }
+                                }
+                            }
+                        }
+                    })
+                    .await;
+                }
+            });
+
+            // Background ONNX DirectML Auto-Tagging worker
+            spawn_background_worker(app.handle().clone(), Arc::clone(&shared_state));
+
+            // One-time background migration to upgrade already-indexed image palettes to OkLab v2
+            let state_for_colors = Arc::clone(&shared_state);
+            let app_for_colors = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let needs_upgrade = {
+                        let conn = state_for_colors.db.lock();
+                        get_setting(&conn, "color_palette_oklab_v2")
+                            .ok()
+                            .flatten()
+                            .is_none()
+                    };
+                    if !needs_upgrade {
+                        return;
+                    }
+                    let rows: Vec<(i64, String)> = {
+                        let conn = state_for_colors.db.lock();
+                        let Ok(mut stmt) = conn.prepare("SELECT id, file_path FROM images") else {
+                            return;
+                        };
+                        let mapped = stmt
+                            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                            .ok()
+                            .map(|it| it.flatten().collect())
+                            .unwrap_or_default();
+                        mapped
+                    };
+                    for (img_id, fpath) in rows {
+                        let p = Path::new(&fpath);
+                        if p.is_file() {
+                            if let Ok(img) = image::open(p) {
+                                let colors = extract_dominant_colors(&img, 5);
+                                if let Ok(cjson) = serde_json::to_string(&colors) {
+                                    let conn = state_for_colors.db.lock();
+                                    let _ = conn.execute(
+                                        "UPDATE images SET dominant_colors = ?1 WHERE id = ?2",
+                                        params![cjson, img_id],
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    {
+                        let conn = state_for_colors.db.lock();
+                        let _ = set_setting(&conn, "color_palette_oklab_v2", "1");
+                    }
+                    let _ = app_for_colors.emit("library://image-added", 0i64);
+                })
+                .await;
+            });
+
+            app.manage(shared_state);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::folders::list_watched_folders,
+            commands::folders::add_watched_folder,
+            commands::folders::update_folder_settings,
+            commands::folders::remove_watched_folder,
+            commands::folders::rescan_watched_folder,
+            commands::images::get_image_details,
+            commands::images::update_image_metadata,
+            commands::images::requeue_images_for_tagging,
+            commands::images::queue_all_untagged,
+            commands::images::cancel_tagging_queue,
+            commands::images::clear_auto_tags,
+            commands::images::clear_image_ocr,
+            commands::images::delete_ocr_block,
+            commands::images::clear_batch_ocr,
+            commands::images::get_tagging_queue_stats,
+            commands::tags::add_manual_tag,
+            commands::tags::remove_image_tag,
+            commands::tags::promote_suggestion_tag,
+            commands::tags::dismiss_suggestion_tag,
+            commands::tags::promote_all_searchable_suggestions,
+            commands::tags::autocomplete_tags,
+            commands::search::query_images,
+            commands::search::get_smart_views,
+            commands::search::save_smart_view,
+            commands::search::delete_smart_view,
+            commands::renamer::preview_batch_rename,
+            commands::renamer::apply_batch_rename,
+            commands::renamer::undo_batch_rename,
+            commands::renamer::undo_single_image_rename,
+            commands::models::get_models_overview,
+            commands::models::set_custom_models_dir,
+            commands::models::download_ai_model,
+            commands::models::unload_vram_models,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Fehler beim Starten von TagAll");
+}

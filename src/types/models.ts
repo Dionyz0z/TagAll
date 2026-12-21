@@ -1,0 +1,180 @@
+export interface FolderRecord {
+  id: number;
+  path: string;
+  autoTag: boolean;
+  autoRename: boolean;
+  renameTemplate: string;
+  enabled: boolean;
+  imageCount: number;
+}
+
+export interface ScanSummary {
+  added: number;
+  relocated: number;
+  skipped: number;
+  removed: number;
+  newImageIds: number[];
+}
+
+export interface AddFolderResponse {
+  folder: FolderRecord;
+  scan: ScanSummary;
+}
+
+export interface ImageSummary {
+  id: number;
+  folderId: number;
+  filePath: string;
+  fileName: string;
+  thumbnailPath: string;
+  width: number;
+  height: number;
+  fileSize: number;
+  rating: string;
+  tagStatus: "untagged" | "pending" | "processing" | "done" | "error" | string;
+  dominantColors: string[];
+  hasOcr: boolean;
+  topTags: string[];
+  score?: number | null;
+}
+
+export interface TagEntry {
+  id: number;
+  name: string;
+  category: string;
+  status: "confirmed" | "searchable_suggestion" | "uncertain_idea" | string;
+  source: string;
+  confidence: number;
+}
+
+export interface TagCount {
+  name: string;
+  category: string;
+  count: number;
+}
+
+export interface OcrBlockRecord {
+  id: number;
+  text: string;
+  confidence: number;
+  bbox: [number, number][];
+}
+
+export interface RenameHistoryItem {
+  id: number;
+  batchId: string;
+  imageId: number;
+  oldPath: string;
+  newPath: string;
+  undone: boolean;
+  renamedAt: string;
+}
+
+export interface ImageDetail {
+  id: number;
+  folderId: number;
+  filePath: string;
+  fileName: string;
+  originalName: string;
+  sha256: string;
+  width: number;
+  height: number;
+  fileSize: number;
+  thumbnailPath: string;
+  dominantColors: string[];
+  rating: string;
+  notes: string;
+  creator: string;
+  sourceName: string;
+  sourceUrl: string;
+  ocrFullText: string;
+  tagStatus: string;
+  tagError: string;
+  confirmedTags: TagEntry[];
+  searchableSuggestions: TagEntry[];
+  uncertainIdeas: TagEntry[];
+  ocrBlocks: OcrBlockRecord[];
+  lastRename?: RenameHistoryItem | null;
+}
+
+export interface SmartView {
+  id: number;
+  name: string;
+  icon: string;
+  queryJson: string;
+  sortOrder: number;
+}
+
+export interface SearchParams {
+  query: string;
+  semantic: boolean;
+  folderId?: number | null;
+  rating?: string | null;
+  hideNsfw: boolean;
+  hasOcr?: boolean | null;
+  tagStatus?: string | null;
+  requiredTags: string[];
+  limit?: number;
+}
+
+export interface QueueStats {
+  untagged: number;
+  pending: number;
+  processing: number;
+  done: number;
+  error: number;
+}
+
+export interface WorkerProgressPayload {
+  stats: QueueStats;
+  activeImageId?: number | null;
+  activeProvider: string;
+}
+
+export interface RenameOptions {
+  template: string;
+  maxTags: number;
+  keepExistingNumericId: boolean;
+  includeSuggestions: boolean;
+  excludeMetaTags: boolean;
+}
+
+export interface RenamePreviewItem {
+  imageId: number;
+  oldName: string;
+  newName: string;
+  oldPath: string;
+  newPath: string;
+  unchanged: boolean;
+}
+
+export interface BatchRenameResult {
+  batchId: string;
+  renamedCount: number;
+  skippedCount: number;
+  items: RenamePreviewItem[];
+}
+
+export interface ModelInfoDto {
+  id: string;
+  name: string;
+  description: string;
+  approxSizeMb: number;
+  installed: boolean;
+  localDir: string;
+}
+
+export interface ModelsOverviewDto {
+  modelsRoot: string;
+  activeProvider: string;
+  models: ModelInfoDto[];
+}
+
+export interface DownloadProgressEvent {
+  modelId: string;
+  fileName: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  status: string;
+}

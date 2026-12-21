@@ -1,0 +1,279 @@
+use crate::ai::ImageAiAnalysis;
+use crate::db::{
+    ensure_tag, get_queue_stats, sync_image_fts,
+    vector_index::encode_f32_blob,
+    QueueStats,
+};
+use crate::renamer::{execute_batch_rename, RenameOptions};
+use crate::state::SharedState;
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkerProgressPayload {
+    pub stats: QueueStats,
+    pub active_image_id: Option<i64>,
+    pub active_provider: String,
+}
+
+fn persist_analysis(
+    conn: &Connection,
+    image_id: i64,
+    analysis: &ImageAiAnalysis,
+) -> Result<()> {
+    // Load existing user decisions (confirmed or dismissed tags) so we never overwrite manual curation
+    let mut protected_tag_ids: HashSet<i64> = HashSet::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT tag_id FROM image_tags WHERE image_id = ?1 AND status IN ('confirmed', 'dismissed')",
+        )?;
+        let rows = stmt.query_map(params![image_id], |r| r.get::<_, i64>(0))?;
+        for r in rows.flatten() {
+            protected_tag_ids.insert(r);
+        }
+    }
+
+    // Clear previous non-confirmed auto-tagging predictions
+    conn.execute(
+        "DELETE FROM image_tags WHERE image_id = ?1 AND status NOT IN ('confirmed', 'dismissed')",
+        params![image_id],
+    )?;
+    conn.execute("DELETE FROM ocr_blocks WHERE image_id = ?1", params![image_id])?;
+
+    // Save CAFormer B36 tags
+    for pred in &analysis.caformer_tags {
+        let tag_id = ensure_tag(conn, &pred.name, &pred.category)?;
+        if !protected_tag_ids.contains(&tag_id) {
+            conn.execute(
+                "INSERT OR REPLACE INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (?1, ?2, ?3, 'caformer', ?4)",
+                params![image_id, tag_id, pred.status, pred.confidence as f64],
+            )?;
+        }
+    }
+
+    // Save SigLIP 2 zero-shot general/meme tags
+    for (tag_name, score) in &analysis.siglip_tags {
+        let tag_id = ensure_tag(conn, tag_name, "general")?;
+        if !protected_tag_ids.contains(&tag_id) {
+            let status = if *score >= 0.42 {
+                "searchable_suggestion"
+            } else {
+                "uncertain_idea"
+            };
+            conn.execute(
+                "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (?1, ?2, ?3, 'siglip2', ?4)
+                 ON CONFLICT(image_id, tag_id) DO UPDATE SET
+                    confidence = MAX(image_tags.confidence, excluded.confidence)",
+                params![image_id, tag_id, status, *score as f64],
+            )?;
+        }
+    }
+
+    // Save PP-OCRv6s text lines
+    let mut full_ocr_lines = Vec::new();
+    for line in &analysis.ocr_lines {
+        full_ocr_lines.push(line.text.clone());
+        let bbox_json = serde_json::to_string(&line.bbox)?;
+        conn.execute(
+            "INSERT INTO ocr_blocks (image_id, text, confidence, bbox_json)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![image_id, line.text, line.confidence as f64, bbox_json],
+        )?;
+    }
+
+    if !full_ocr_lines.is_empty() {
+        // Also suggest 'has_text' searchable tag when substantial OCR text is detected
+        let total_chars: usize = full_ocr_lines.iter().map(|s| s.len()).sum();
+        if total_chars >= 6 {
+            let text_tag_id = ensure_tag(conn, "text", "general")?;
+            if !protected_tag_ids.contains(&text_tag_id) {
+                let _ = conn.execute(
+                    "INSERT OR IGNORE INTO image_tags (image_id, tag_id, status, source, confidence)
+                     VALUES (?1, ?2, 'searchable_suggestion', 'ocr', 0.85)",
+                    params![image_id, text_tag_id],
+                );
+            }
+        }
+    }
+
+    // Save SigLIP 2 768-D L2-normalized embedding
+    if let Some(ref emb) = analysis.embedding {
+        let blob = encode_f32_blob(emb);
+        conn.execute(
+            "INSERT INTO image_embeddings (image_id, dim, vector)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(image_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
+            params![image_id, emb.len() as i64, blob],
+        )?;
+    }
+
+    let full_ocr = full_ocr_lines.join("\n");
+    conn.execute(
+        "UPDATE images
+         SET rating = ?1, ocr_full_text = ?2, tag_status = 'done', tag_error = '', tagged_at = CURRENT_TIMESTAMP
+         WHERE id = ?3",
+        params![analysis.rating, full_ocr, image_id],
+    )?;
+
+    sync_image_fts(conn, image_id)?;
+    Ok(())
+}
+
+pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
+    tauri::async_runtime::spawn(async move {
+        // Reset any interrupted 'processing' rows from previous session back to 'pending'
+        {
+            let conn = state.db.lock();
+            let _ = conn.execute(
+                "UPDATE images SET tag_status = 'pending' WHERE tag_status = 'processing'",
+                [],
+            );
+        }
+
+        loop {
+            // Check if any model is installed and there is a pending image
+            let any_model_ready = state.has_any_installed_model();
+            let next_job: Option<(i64, String, bool, String)> = if any_model_ready {
+                let conn = state.db.lock();
+                let job = conn
+                    .query_row(
+                        "SELECT i.id, i.file_path, f.auto_rename, f.rename_template
+                         FROM images i
+                         JOIN folders f ON f.id = i.folder_id
+                         WHERE i.tag_status = 'pending'
+                         ORDER BY i.id ASC
+                         LIMIT 1",
+                        [],
+                        |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, i64>(2)? != 0,
+                                r.get::<_, String>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .unwrap_or(None);
+
+                if let Some((img_id, _, _, _)) = &job {
+                    let _ = conn.execute(
+                        "UPDATE images SET tag_status = 'processing' WHERE id = ?1",
+                        params![img_id],
+                    );
+                }
+                job
+            } else {
+                None
+            };
+
+            let Some((image_id, file_path, auto_rename, rename_template)) = next_job else {
+                // Unload ONNX sessions from GPU VRAM after 90s idle
+                {
+                    let mut ai = state.ai.lock();
+                    ai.unload_if_idle(90);
+                }
+                tokio::select! {
+                    _ = state.worker_wake.notified() => {},
+                    _ = tokio::time::sleep(Duration::from_secs(4)) => {},
+                }
+                continue;
+            };
+
+            // Emit processing state
+            {
+                let stats = {
+                    let conn = state.db.lock();
+                    get_queue_stats(&conn).unwrap_or(QueueStats {
+                        processing: 1,
+                        ..QueueStats::default()
+                    })
+                };
+                let prov = state.ai.lock().active_provider().to_string();
+                let _ = app.emit(
+                    "tagging://progress",
+                    WorkerProgressPayload {
+                        stats,
+                        active_image_id: Some(image_id),
+                        active_provider: prov,
+                    },
+                );
+            }
+
+            // Run heavy image decode + ONNX DirectML inference on blocking thread pool
+            let state_clone = Arc::clone(&state);
+            let path_buf = PathBuf::from(&file_path);
+            let infer_res = tokio::task::spawn_blocking(move || -> Result<ImageAiAnalysis> {
+                let img = image::open(&path_buf)?;
+                let mut ai = state_clone.ai.lock();
+                ai.analyze_image(&img)
+            })
+            .await;
+
+            match infer_res {
+                Ok(Ok(analysis)) => {
+                    if let Some(ref emb) = analysis.embedding {
+                        state.vector_index.write().upsert(image_id, emb);
+                    }
+                    {
+                        let conn = state.db.lock();
+                        if let Err(e) = persist_analysis(&conn, image_id, &analysis) {
+                            let _ = conn.execute(
+                                "UPDATE images SET tag_status = 'error', tag_error = ?1 WHERE id = ?2",
+                                params![e.to_string(), image_id],
+                            );
+                        } else if auto_rename {
+                            let opts = RenameOptions {
+                                template: rename_template,
+                                ..RenameOptions::default()
+                            };
+                            let _ = execute_batch_rename(&conn, &[image_id], &opts);
+                        }
+                    }
+                    let _ = app.emit("tagging://image-updated", image_id);
+                }
+                Ok(Err(err)) => {
+                    let conn = state.db.lock();
+                    let _ = conn.execute(
+                        "UPDATE images SET tag_status = 'error', tag_error = ?1 WHERE id = ?2",
+                        params![err.to_string(), image_id],
+                    );
+                    let _ = app.emit("tagging://image-updated", image_id);
+                }
+                Err(join_err) => {
+                    let conn = state.db.lock();
+                    let _ = conn.execute(
+                        "UPDATE images SET tag_status = 'error', tag_error = ?1 WHERE id = ?2",
+                        params![join_err.to_string(), image_id],
+                    );
+                }
+            }
+
+            // Emit updated queue stats
+            {
+                let stats = {
+                    let conn = state.db.lock();
+                    get_queue_stats(&conn).unwrap_or_default()
+                };
+                let prov = state.ai.lock().active_provider().to_string();
+                let _ = app.emit(
+                    "tagging://progress",
+                    WorkerProgressPayload {
+                        stats,
+                        active_image_id: None,
+                        active_provider: prov,
+                    },
+                );
+            }
+        }
+    });
+}

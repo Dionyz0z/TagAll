@@ -1,0 +1,856 @@
+pub mod schema;
+pub mod vector_index;
+
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderRecord {
+    pub id: i64,
+    pub path: String,
+    pub auto_tag: bool,
+    pub auto_rename: bool,
+    pub rename_template: String,
+    pub enabled: bool,
+    pub image_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSummary {
+    pub id: i64,
+    pub folder_id: i64,
+    pub file_path: String,
+    pub file_name: String,
+    pub thumbnail_path: String,
+    pub width: i64,
+    pub height: i64,
+    pub file_size: i64,
+    pub rating: String,
+    pub tag_status: String,
+    pub dominant_colors: Vec<String>,
+    pub has_ocr: bool,
+    pub top_tags: Vec<String>,
+    pub score: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagEntry {
+    pub id: i64,
+    pub name: String,
+    pub category: String,
+    pub status: String,
+    pub source: String,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagCount {
+    pub name: String,
+    pub category: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrBlockRecord {
+    pub id: i64,
+    pub text: String,
+    pub confidence: f32,
+    pub bbox: Vec<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameHistoryItem {
+    pub id: i64,
+    pub batch_id: String,
+    pub image_id: i64,
+    pub old_path: String,
+    pub new_path: String,
+    pub undone: bool,
+    pub renamed_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageDetail {
+    pub id: i64,
+    pub folder_id: i64,
+    pub file_path: String,
+    pub file_name: String,
+    pub original_name: String,
+    pub sha256: String,
+    pub width: i64,
+    pub height: i64,
+    pub file_size: i64,
+    pub thumbnail_path: String,
+    pub dominant_colors: Vec<String>,
+    pub rating: String,
+    pub notes: String,
+    pub creator: String,
+    pub source_name: String,
+    pub source_url: String,
+    pub ocr_full_text: String,
+    pub tag_status: String,
+    pub tag_error: String,
+    pub confirmed_tags: Vec<TagEntry>,
+    pub searchable_suggestions: Vec<TagEntry>,
+    pub uncertain_ideas: Vec<TagEntry>,
+    pub ocr_blocks: Vec<OcrBlockRecord>,
+    pub last_rename: Option<RenameHistoryItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartView {
+    pub id: i64,
+    pub name: String,
+    pub icon: String,
+    pub query_json: String,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchParams {
+    pub query: String,
+    pub semantic: bool,
+    pub folder_id: Option<i64>,
+    pub rating: Option<String>,
+    pub hide_nsfw: bool,
+    pub has_ocr: Option<bool>,
+    pub tag_status: Option<String>,
+    pub required_tags: Vec<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueStats {
+    pub untagged: i64,
+    pub pending: i64,
+    pub processing: i64,
+    pub done: i64,
+    pub error: i64,
+}
+
+pub fn open_db(db_path: &Path) -> Result<Connection> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let conn = Connection::open(db_path)
+        .with_context(|| format!("Konnte SQLite-Datenbank nicht öffnen: {}", db_path.display()))?;
+    schema::init_schema(&conn)?;
+    Ok(conn)
+}
+
+pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row(
+        "SELECT value FROM app_settings WHERE key = ?1",
+        params![key],
+        |r| r.get(0),
+    )
+    .optional()
+    .map_err(Into::into)
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+pub fn normalize_tag_name(raw: &str) -> String {
+    let trimmed = raw.trim().to_lowercase();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_underscore = false;
+    for ch in trimmed.chars() {
+        if ch.is_alphanumeric() || ch == '(' || ch == ')' || ch == ':' {
+            out.push(ch);
+            prev_underscore = false;
+        } else if (ch == ' ' || ch == '_' || ch == '-') && !prev_underscore && !out.is_empty() {
+            out.push('_');
+            prev_underscore = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+pub fn ensure_tag(conn: &Connection, name: &str, category: &str) -> Result<i64> {
+    let clean = normalize_tag_name(name);
+    conn.execute(
+        "INSERT INTO tags (name, category) VALUES (?1, ?2)
+         ON CONFLICT(name) DO NOTHING",
+        params![clean, category],
+    )?;
+    let id: i64 = conn.query_row("SELECT id FROM tags WHERE name = ?1", params![clean], |r| {
+        r.get(0)
+    })?;
+    Ok(id)
+}
+
+pub fn sync_image_fts(conn: &Connection, image_id: i64) -> Result<()> {
+    conn.execute("DELETE FROM images_fts WHERE rowid = ?1", params![image_id])?;
+
+    let row: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT file_name, notes, ocr_full_text FROM images WHERE id = ?1",
+            params![image_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    let Some((file_name, notes, ocr_full_text)) = row else {
+        return Ok(());
+    };
+
+    let mut confirmed = Vec::new();
+    let mut searchable = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT t.name, it.status
+             FROM image_tags it
+             JOIN tags t ON t.id = it.tag_id
+             WHERE it.image_id = ?1 AND it.status IN ('confirmed', 'searchable_suggestion')",
+        )?;
+        let rows = stmt.query_map(params![image_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        for item in rows {
+            let (tname, status) = item?;
+            // Index both snake_case and space-separated tokens so FTS5 finds partial words too
+            let expanded = format!("{} {}", tname, tname.replace('_', " "));
+            if status == "confirmed" {
+                confirmed.push(expanded);
+            } else {
+                searchable.push(expanded);
+            }
+        }
+    }
+
+    let file_tokens = format!("{} {}", file_name, file_name.replace('_', " "));
+    conn.execute(
+        "INSERT INTO images_fts (rowid, file_name, notes, ocr_full_text, confirmed_tags, searchable_tags)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            image_id,
+            file_tokens,
+            notes,
+            ocr_full_text,
+            confirmed.join(" "),
+            searchable.join(" ")
+        ],
+    )?;
+
+    Ok(())
+}
+
+pub fn list_folders(conn: &Connection) -> Result<Vec<FolderRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.id, f.path, f.auto_tag, f.auto_rename, f.rename_template, f.enabled,
+                (SELECT COUNT(*) FROM images i WHERE i.folder_id = f.id) as cnt
+         FROM folders f
+         ORDER BY f.id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(FolderRecord {
+            id: r.get(0)?,
+            path: r.get(1)?,
+            auto_tag: r.get::<_, i64>(2)? != 0,
+            auto_rename: r.get::<_, i64>(3)? != 0,
+            rename_template: r.get(4)?,
+            enabled: r.get::<_, i64>(5)? != 0,
+            image_count: r.get(6)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+}
+
+pub fn get_queue_stats(conn: &Connection) -> Result<QueueStats> {
+    let mut stats = QueueStats::default();
+    let mut stmt = conn.prepare("SELECT tag_status, COUNT(*) FROM images GROUP BY tag_status")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    for row in rows {
+        let (st, cnt) = row?;
+        match st.as_str() {
+            "untagged" => stats.untagged = cnt,
+            "pending" => stats.pending = cnt,
+            "processing" => stats.processing = cnt,
+            "done" => stats.done = cnt,
+            "error" => stats.error = cnt,
+            _ => {}
+        }
+    }
+    Ok(stats)
+}
+
+pub fn get_image_detail(conn: &Connection, image_id: i64) -> Result<Option<ImageDetail>> {
+    let base = conn
+        .query_row(
+            "SELECT id, folder_id, file_path, file_name, original_name, sha256,
+                    width, height, file_size, thumbnail_path, dominant_colors,
+                    rating, notes, creator, source_name, source_url, ocr_full_text,
+                    tag_status, tag_error
+             FROM images WHERE id = ?1",
+            params![image_id],
+            |r| {
+                let colors_json: String = r.get(10)?;
+                let dominant_colors: Vec<String> =
+                    serde_json::from_str(&colors_json).unwrap_or_default();
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, i64>(7)?,
+                    r.get::<_, i64>(8)?,
+                    r.get::<_, String>(9)?,
+                    dominant_colors,
+                    r.get::<_, String>(11)?,
+                    r.get::<_, String>(12)?,
+                    r.get::<_, String>(13)?,
+                    r.get::<_, String>(14)?,
+                    r.get::<_, String>(15)?,
+                    r.get::<_, String>(16)?,
+                    r.get::<_, String>(17)?,
+                    r.get::<_, String>(18)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    let Some(b) = base else {
+        return Ok(None);
+    };
+
+    let mut confirmed_tags = Vec::new();
+    let mut searchable_suggestions = Vec::new();
+    let mut uncertain_ideas = Vec::new();
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT t.id, t.name, t.category, it.status, it.source, it.confidence
+             FROM image_tags it
+             JOIN tags t ON t.id = it.tag_id
+             WHERE it.image_id = ?1 AND it.status != 'dismissed'
+             ORDER BY it.confidence DESC, t.name ASC",
+        )?;
+        let rows = stmt.query_map(params![image_id], |r| {
+            Ok(TagEntry {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                category: r.get(2)?,
+                status: r.get(3)?,
+                source: r.get(4)?,
+                confidence: r.get::<_, f64>(5)? as f32,
+            })
+        })?;
+        for row in rows {
+            let entry = row?;
+            match entry.status.as_str() {
+                "confirmed" => confirmed_tags.push(entry),
+                "searchable_suggestion" => searchable_suggestions.push(entry),
+                "uncertain_idea" => uncertain_ideas.push(entry),
+                _ => {}
+            }
+        }
+    }
+
+    let mut ocr_blocks = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, text, confidence, bbox_json FROM ocr_blocks WHERE image_id = ?1 ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![image_id], |r| {
+            let bbox_str: String = r.get(3)?;
+            let bbox: Vec<[f32; 2]> = serde_json::from_str(&bbox_str).unwrap_or_default();
+            Ok(OcrBlockRecord {
+                id: r.get(0)?,
+                text: r.get(1)?,
+                confidence: r.get::<_, f64>(2)? as f32,
+                bbox,
+            })
+        })?;
+        for row in rows {
+            ocr_blocks.push(row?);
+        }
+    }
+
+    let last_rename = conn
+        .query_row(
+            "SELECT id, batch_id, image_id, old_path, new_path, undone, renamed_at
+             FROM rename_history
+             WHERE image_id = ?1 AND undone = 0
+             ORDER BY id DESC LIMIT 1",
+            params![image_id],
+            |r| {
+                Ok(RenameHistoryItem {
+                    id: r.get(0)?,
+                    batch_id: r.get(1)?,
+                    image_id: r.get(2)?,
+                    old_path: r.get(3)?,
+                    new_path: r.get(4)?,
+                    undone: r.get::<_, i64>(5)? != 0,
+                    renamed_at: r.get(6)?,
+                })
+            },
+        )
+        .optional()?;
+
+    Ok(Some(ImageDetail {
+        id: b.0,
+        folder_id: b.1,
+        file_path: b.2,
+        file_name: b.3,
+        original_name: b.4,
+        sha256: b.5,
+        width: b.6,
+        height: b.7,
+        file_size: b.8,
+        thumbnail_path: b.9,
+        dominant_colors: b.10,
+        rating: b.11,
+        notes: b.12,
+        creator: b.13,
+        source_name: b.14,
+        source_url: b.15,
+        ocr_full_text: b.16,
+        tag_status: b.17,
+        tag_error: b.18,
+        confirmed_tags,
+        searchable_suggestions,
+        uncertain_ideas,
+        ocr_blocks,
+        last_rename,
+    }))
+}
+
+pub fn list_top_tags(conn: &Connection, prefix: Option<&str>, limit: usize) -> Result<Vec<TagCount>> {
+    let mut out = Vec::new();
+    if let Some(p) = prefix.filter(|s| !s.trim().is_empty()) {
+        let pattern = format!("{}%", normalize_tag_name(p));
+        let mut stmt = conn.prepare(
+            "SELECT t.name, t.category, COUNT(it.image_id) as cnt
+             FROM tags t
+             LEFT JOIN image_tags it ON it.tag_id = t.id AND it.status IN ('confirmed', 'searchable_suggestion')
+             WHERE t.name LIKE ?1
+             GROUP BY t.id
+             ORDER BY cnt DESC, t.name ASC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit as i64], |r| {
+            Ok(TagCount {
+                name: r.get(0)?,
+                category: r.get(1)?,
+                count: r.get(2)?,
+            })
+        })?;
+        for r in rows {
+            out.push(r?);
+        }
+    } else {
+        let mut stmt = conn.prepare(
+            "SELECT t.name, t.category, COUNT(it.image_id) as cnt
+             FROM tags t
+             JOIN image_tags it ON it.tag_id = t.id AND it.status IN ('confirmed', 'searchable_suggestion')
+             GROUP BY t.id
+             HAVING cnt > 0
+             ORDER BY cnt DESC, t.name ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(TagCount {
+                name: r.get(0)?,
+                category: r.get(1)?,
+                count: r.get(2)?,
+            })
+        })?;
+        for r in rows {
+            out.push(r?);
+        }
+    }
+    Ok(out)
+}
+
+pub fn list_smart_views(conn: &Connection) -> Result<Vec<SmartView>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, icon, query_json, sort_order FROM smart_views ORDER BY sort_order ASC, id ASC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(SmartView {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            icon: r.get(2)?,
+            query_json: r.get(3)?,
+            sort_order: r.get(4)?,
+        })
+    })?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+}
+
+fn sanitize_fts_token(tok: &str) -> String {
+    tok.chars()
+        .filter(|c| c.is_alphanumeric() || *c == '_')
+        .collect()
+}
+
+pub fn search_images(
+    conn: &Connection,
+    params_in: &SearchParams,
+    semantic_scores: Option<&[(i64, f32)]>,
+) -> Result<Vec<ImageSummary>> {
+    let limit = params_in.limit.unwrap_or(500).min(2000);
+
+    // Parse query tokens: -negated_tag, ocr:word, or normal terms
+    let mut excluded_tags: Vec<String> = Vec::new();
+    let mut ocr_terms: Vec<String> = Vec::new();
+    let mut text_terms: Vec<String> = Vec::new();
+
+    for raw_tok in params_in.query.split_whitespace() {
+        if let Some(neg) = raw_tok.strip_prefix('-') {
+            let clean = normalize_tag_name(neg);
+            if !clean.is_empty() {
+                excluded_tags.push(clean);
+            }
+        } else if let Some(ocr_part) = raw_tok.strip_prefix("ocr:") {
+            let clean = sanitize_fts_token(ocr_part);
+            if !clean.is_empty() {
+                ocr_terms.push(clean);
+            }
+        } else {
+            let clean = sanitize_fts_token(raw_tok);
+            if !clean.is_empty() {
+                text_terms.push(clean);
+            }
+        }
+    }
+
+    // 1. Fetch FTS5 ranked matches if there are text or ocr terms
+    let mut fts_ranks: HashMap<i64, usize> = HashMap::new();
+    let has_lexical_query = !text_terms.is_empty() || !ocr_terms.is_empty();
+
+    if has_lexical_query {
+        let mut fts_clauses = Vec::new();
+        for t in &ocr_terms {
+            fts_clauses.push(format!("ocr_full_text : \"{t}\"*"));
+        }
+        for t in &text_terms {
+            fts_clauses.push(format!("\"{t}\"*"));
+        }
+        let match_expr = fts_clauses.join(" AND ");
+        let mut stmt = conn.prepare(
+            "SELECT rowid FROM images_fts WHERE images_fts MATCH ?1 ORDER BY bm25(images_fts) LIMIT 1500",
+        )?;
+        if let Ok(rows) = stmt.query_map(params![match_expr], |r| r.get::<_, i64>(0)) {
+            for (rank, r) in rows.flatten().enumerate() {
+                fts_ranks.insert(r, rank);
+            }
+        }
+    }
+
+    // 2. Map semantic scores
+    let mut sem_map: HashMap<i64, (usize, f32)> = HashMap::new();
+    if let Some(sem_list) = semantic_scores {
+        for (rank, &(img_id, score)) in sem_list.iter().enumerate() {
+            sem_map.insert(img_id, (rank, score));
+        }
+    }
+
+    // 3. Load candidate images matching structural filters
+    let mut sql = String::from(
+        "SELECT id, folder_id, file_path, file_name, thumbnail_path, width, height, file_size,
+                rating, tag_status, dominant_colors, (ocr_full_text != '') as has_ocr
+         FROM images WHERE 1=1",
+    );
+    let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+
+    if let Some(fid) = params_in.folder_id {
+        sql.push_str(" AND folder_id = ?");
+        sql_params.push(fid.into());
+    }
+    if params_in.hide_nsfw {
+        sql.push_str(" AND rating IN ('general', 'sensitive')");
+    } else if let Some(ref rating) = params_in.rating {
+        if rating == "nsfw" {
+            sql.push_str(" AND rating IN ('questionable', 'explicit')");
+        } else if !rating.is_empty() && rating != "all" {
+            sql.push_str(" AND rating = ?");
+            sql_params.push(rating.clone().into());
+        }
+    }
+    if let Some(has_ocr) = params_in.has_ocr {
+        if has_ocr {
+            sql.push_str(" AND ocr_full_text != ''");
+        } else {
+            sql.push_str(" AND ocr_full_text = ''");
+        }
+    }
+    if let Some(ref st) = params_in.tag_status {
+        if !st.is_empty() && st != "all" {
+            sql.push_str(" AND tag_status = ?");
+            sql_params.push(st.clone().into());
+        }
+    }
+    for req_tag in &params_in.required_tags {
+        let clean = normalize_tag_name(req_tag);
+        if !clean.is_empty() {
+            sql.push_str(
+                " AND EXISTS (
+                    SELECT 1 FROM image_tags it
+                    JOIN tags t ON t.id = it.tag_id
+                    WHERE it.image_id = images.id
+                      AND it.status IN ('confirmed', 'searchable_suggestion')
+                      AND t.name = ?
+                )",
+            );
+            sql_params.push(clean.into());
+        }
+    }
+    for ex_tag in &excluded_tags {
+        sql.push_str(
+            " AND NOT EXISTS (
+                SELECT 1 FROM image_tags it
+                JOIN tags t ON t.id = it.tag_id
+                WHERE it.image_id = images.id
+                  AND it.status IN ('confirmed', 'searchable_suggestion')
+                  AND t.name = ?
+            )",
+        );
+        sql_params.push(ex_tag.clone().into());
+    }
+
+    sql.push_str(" ORDER BY id DESC");
+
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(sql_params.iter()), |r| {
+        let colors_str: String = r.get(10)?;
+        let dominant_colors: Vec<String> = serde_json::from_str(&colors_str).unwrap_or_default();
+        Ok(ImageSummary {
+            id: r.get(0)?,
+            folder_id: r.get(1)?,
+            file_path: r.get(2)?,
+            file_name: r.get(3)?,
+            thumbnail_path: r.get(4)?,
+            width: r.get(5)?,
+            height: r.get(6)?,
+            file_size: r.get(7)?,
+            rating: r.get(8)?,
+            tag_status: r.get(9)?,
+            dominant_colors,
+            has_ocr: r.get::<_, i64>(11)? != 0,
+            top_tags: Vec::new(),
+            score: None,
+        })
+    })?;
+
+    let mut candidates = Vec::new();
+    let use_semantic = semantic_scores.is_some();
+
+    for row in rows {
+        let mut item = row?;
+        if has_lexical_query {
+            let fts_hit = fts_ranks.get(&item.id).copied();
+            let sem_hit = sem_map.get(&item.id).copied();
+
+            if !use_semantic {
+                // Pure lexical/FTS search: must match FTS
+                let Some(rank) = fts_hit else {
+                    continue;
+                };
+                item.score = Some(1.0 / (60.0 + rank as f32));
+            } else {
+                // Hybrid RRF fusion (FTS5 + SigLIP 2 vector similarity)
+                if fts_hit.is_none() && sem_hit.is_none() {
+                    continue;
+                }
+                let mut rrf = 0.0f32;
+                if let Some(r) = fts_hit {
+                    rrf += 1.2 / (50.0 + r as f32);
+                }
+                if let Some((r, sim)) = sem_hit {
+                    rrf += (1.0 / (50.0 + r as f32)) + sim * 0.15;
+                }
+                item.score = Some(rrf);
+            }
+        } else if use_semantic {
+            let Some((_, sim)) = sem_map.get(&item.id).copied() else {
+                continue;
+            };
+            item.score = Some(sim);
+        }
+
+        candidates.push(item);
+    }
+
+    if has_lexical_query || use_semantic {
+        candidates.sort_by(|a, b| {
+            b.score
+                .unwrap_or(0.0)
+                .partial_cmp(&a.score.unwrap_or(0.0))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+
+    if candidates.len() > limit {
+        candidates.truncate(limit);
+    }
+
+    // Batch-populate top 5 tags for visible gallery cards
+    if !candidates.is_empty() {
+        let id_set: HashSet<i64> = candidates.iter().map(|c| c.id).collect();
+        let mut tag_map: HashMap<i64, Vec<String>> = HashMap::new();
+        let mut tag_stmt = conn.prepare(
+            "SELECT it.image_id, t.name
+             FROM image_tags it
+             JOIN tags t ON t.id = it.tag_id
+             WHERE it.status IN ('confirmed', 'searchable_suggestion')
+             ORDER BY CASE WHEN it.status = 'confirmed' THEN 0 ELSE 1 END, it.confidence DESC",
+        )?;
+        let tag_rows = tag_stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+        for tr in tag_rows.flatten() {
+            if id_set.contains(&tr.0) {
+                let entry = tag_map.entry(tr.0).or_default();
+                if entry.len() < 5 {
+                    entry.push(tr.1);
+                }
+            }
+        }
+        for c in &mut candidates {
+            if let Some(tags) = tag_map.remove(&c.id) {
+                c.top_tags = tags;
+            }
+        }
+    }
+
+    Ok(candidates)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::vector_index::VectorIndex;
+
+    #[test]
+    fn test_fts5_tag_lifecycle_and_diacritics() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+
+        conn.execute(
+            "INSERT INTO folders (path) VALUES ('C:\\Test')",
+            [],
+        )?;
+        let folder_id = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO images (folder_id, file_path, file_name, original_name, sha256, notes, ocr_full_text)
+             VALUES (?1, 'C:\\Test\\1.png', '1.png', '1.png', 'abc123', 'Süßes Katzenmädchen', 'lustiger meme spruch')",
+            params![folder_id],
+        )?;
+        let img_id = conn.last_insert_rowid();
+
+        let t1 = ensure_tag(&conn, "1girl", "general")?;
+        let t2 = ensure_tag(&conn, "animal_ears", "general")?;
+        let t3 = ensure_tag(&conn, "uncertain_hat", "general")?;
+
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence) VALUES (?1, ?2, 'confirmed', 'manual', 1.0)",
+            params![img_id, t1],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence) VALUES (?1, ?2, 'searchable_suggestion', 'caformer', 0.82)",
+            params![img_id, t2],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence) VALUES (?1, ?2, 'uncertain_idea', 'caformer', 0.21)",
+            params![img_id, t3],
+        )?;
+
+        sync_image_fts(&conn, img_id)?;
+
+        // Searchable suggestion IS found
+        let res = search_images(
+            &conn,
+            &SearchParams {
+                query: "animal_ears".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(res.len(), 1);
+
+        // Uncertain idea is NOT in search
+        let res_uncertain = search_images(
+            &conn,
+            &SearchParams {
+                query: "uncertain_hat".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(res_uncertain.len(), 0);
+
+        // OCR search works
+        let res_ocr = search_images(
+            &conn,
+            &SearchParams {
+                query: "ocr:meme".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(res_ocr.len(), 1);
+
+        // Dismissing animal_ears removes it cleanly from regular FTS5 without content='' errors
+        conn.execute(
+            "UPDATE image_tags SET status = 'dismissed' WHERE image_id = ?1 AND tag_id = ?2",
+            params![img_id, t2],
+        )?;
+        sync_image_fts(&conn, img_id)?;
+
+        let res_after_dismiss = search_images(
+            &conn,
+            &SearchParams {
+                query: "animal_ears".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(res_after_dismiss.len(), 0);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_vector_index_cosine_search() {
+        let mut idx = VectorIndex::new();
+        idx.upsert(10, &[1.0, 0.0, 0.0, 0.0]);
+        idx.upsert(20, &[0.7, 0.7, 0.0, 0.0]);
+        idx.upsert(30, &[0.0, 0.0, 1.0, 0.0]);
+
+        let hits = idx.search(&[0.95, 0.05, 0.0, 0.0], 2, 0.1);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].0, 10);
+        assert_eq!(hits[1].0, 20);
+
+        idx.remove(10);
+        let hits2 = idx.search(&[1.0, 0.0, 0.0, 0.0], 5, 0.1);
+        assert_eq!(hits2.len(), 1);
+        assert_eq!(hits2[0].0, 20);
+    }
+}

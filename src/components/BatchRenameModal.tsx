@@ -1,0 +1,275 @@
+import React, { useEffect, useState } from "react";
+import { ArrowRight, Check, FileEdit, Undo2, X } from "lucide-react";
+import { api } from "../lib/tauri";
+import type { RenameOptions, RenamePreviewItem } from "../types/models";
+
+interface BatchRenameModalProps {
+  open: boolean;
+  targetImageIds: number[];
+  options: RenameOptions;
+  lastBatchId: string | null;
+  onChangeOptions: (opts: RenameOptions) => void;
+  onClose: () => void;
+  onRenamed: (batchId: string, count: number) => void;
+  onBatchUndone: (restored: number) => void;
+}
+
+export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
+  open,
+  targetImageIds,
+  options,
+  lastBatchId,
+  onChangeOptions,
+  onClose,
+  onRenamed,
+  onBatchUndone,
+}) => {
+  const [previews, setPreviews] = useState<RenamePreviewItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [applying, setApplying] = useState(false);
+
+  useEffect(() => {
+    if (!open || targetImageIds.length === 0) return;
+    let cancelled = false;
+    setLoading(true);
+    api
+      .previewBatchRename(targetImageIds, options)
+      .then((res) => {
+        if (!cancelled) setPreviews(res);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, targetImageIds, options]);
+
+  if (!open) return null;
+
+  const actionableCount = previews.filter((p) => !p.unchanged).length;
+
+  const handleApply = async () => {
+    setApplying(true);
+    try {
+      const res = await api.applyBatchRename(targetImageIds, options);
+      onRenamed(res.batchId, res.renamedCount);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleUndoLastBatch = async () => {
+    if (!lastBatchId) return;
+    setApplying(true);
+    try {
+      const restored = await api.undoBatchRename(lastBatchId);
+      onBatchUndone(restored);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="w-full max-w-4xl bg-[#18191e] border border-[#2c2f3a] rounded-xl shadow-2xl flex flex-col max-h-[86vh] overflow-hidden">
+        {/* Header */}
+        <div className="px-5 py-3.5 border-b border-[#262932] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <FileEdit className="w-4 h-4 text-indigo-400" />
+            <h2 className="text-sm font-semibold text-zinc-100">
+              Smart Booru-Umbenennung ({targetImageIds.length}{" "}
+              {targetImageIds.length === 1 ? "Bild" : "Bilder"})
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Configuration Controls */}
+        <div className="p-4 border-b border-[#262932] bg-[#141519] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-2">
+            <label className="block text-zinc-400">
+              Dateinamen-Muster (Platzhalter:{" "}
+              <code className="text-indigo-300">{"{id}"}</code>,{" "}
+              <code className="text-indigo-300">{"{tags}"}</code>,{" "}
+              <code className="text-indigo-300">{"{orig}"}</code>)
+            </label>
+            <input
+              type="text"
+              value={options.template}
+              onChange={(e) =>
+                onChangeOptions({ ...options, template: e.target.value })
+              }
+              className="w-full bg-[#1d1f26] border border-[#2e323e] rounded-md px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-indigo-500"
+            />
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-zinc-400">
+                Max. Tags im Dateinamen:{" "}
+                <strong className="text-zinc-200">{options.maxTags}</strong>
+              </span>
+              <input
+                type="range"
+                min={3}
+                max={14}
+                value={options.maxTags}
+                onChange={(e) =>
+                  onChangeOptions({
+                    ...options,
+                    maxTags: Number(e.target.value),
+                  })
+                }
+                className="w-36 accent-indigo-500 cursor-pointer"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-2 flex flex-col justify-center">
+            <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={options.keepExistingNumericId}
+                onChange={(e) =>
+                  onChangeOptions({
+                    ...options,
+                    keepExistingNumericId: e.target.checked,
+                  })
+                }
+                className="accent-indigo-500"
+              />
+              <span>
+                Vorhandene Nummer am Anfang behalten (z. B.{" "}
+                <code className="text-zinc-400">21009_...</code>)
+              </span>
+            </label>
+
+            <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={options.includeSuggestions}
+                onChange={(e) =>
+                  onChangeOptions({
+                    ...options,
+                    includeSuggestions: e.target.checked,
+                  })
+                }
+                className="accent-indigo-500"
+              />
+              <span>Durchsuchbare KI-Vorschläge mit einbeziehen</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={options.excludeMetaTags}
+                onChange={(e) =>
+                  onChangeOptions({
+                    ...options,
+                    excludeMetaTags: e.target.checked,
+                  })
+                }
+                className="accent-indigo-500"
+              />
+              <span>
+                Meta-/Rating-Tags ausblenden (z. B.{" "}
+                <code className="text-zinc-400">highres, explicit</code>)
+              </span>
+            </label>
+          </div>
+        </div>
+
+        {/* Optional 1-Click Batch Undo Banner */}
+        {lastBatchId && (
+          <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/25 flex items-center justify-between text-xs text-amber-200">
+            <span>
+              Letzte Batch-Umbenennung kann komplett per 1-Klick zurückgesetzt
+              werden.
+            </span>
+            <button
+              type="button"
+              disabled={applying}
+              onClick={handleUndoLastBatch}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-amber-100 font-medium cursor-pointer"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              Letzten Batch rückgängig machen
+            </button>
+          </div>
+        )}
+
+        {/* Live Preview Table */}
+        <div className="flex-1 overflow-y-auto p-4">
+          {loading ? (
+            <div className="py-12 text-center text-xs text-zinc-500">
+              Berechne Dateinamen-Vorschau...
+            </div>
+          ) : (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#272a34] text-[11px] text-zinc-500">
+                  <th className="py-2 pr-3 font-medium">Aktueller Name</th>
+                  <th className="py-2 px-2 w-6"></th>
+                  <th className="py-2 pl-3 font-medium">
+                    Neuer Booru-Dateiname
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#20222a] font-mono text-[11px]">
+                {previews.map((item) => (
+                  <tr key={item.imageId} className="hover:bg-[#1e2028]">
+                    <td className="py-2 pr-3 text-zinc-400 break-all">
+                      {item.oldName}
+                    </td>
+                    <td className="py-2 px-2 text-zinc-600">
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </td>
+                    <td
+                      className={`py-2 pl-3 break-all ${
+                        item.unchanged ? "text-zinc-500" : "text-indigo-300"
+                      }`}
+                    >
+                      {item.newName}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3 border-t border-[#262932] bg-[#141519] flex items-center justify-between text-xs">
+          <span className="text-zinc-400">
+            {actionableCount} von {previews.length} Dateien werden vor Ort
+            umbenannt
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-1.5 rounded-md bg-[#232630] hover:bg-[#2c303d] text-zinc-300 cursor-pointer"
+            >
+              Schließen
+            </button>
+            <button
+              type="button"
+              disabled={applying || actionableCount === 0}
+              onClick={handleApply}
+              className="px-4 py-1.5 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5" />
+              {applying
+                ? "Benenne um..."
+                : `${actionableCount} Dateien umbenennen`}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,180 @@
+use anyhow::Result;
+use rusqlite::Connection;
+
+pub fn init_schema(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        r#"
+        PRAGMA foreign_keys = ON;
+        PRAGMA journal_mode = WAL;
+        PRAGMA synchronous = NORMAL;
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS folders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            path TEXT NOT NULL UNIQUE,
+            auto_tag INTEGER NOT NULL DEFAULT 0,
+            auto_rename INTEGER NOT NULL DEFAULT 0,
+            rename_template TEXT NOT NULL DEFAULT '{id}_{tags}',
+            enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS images (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+            file_path TEXT NOT NULL UNIQUE,
+            file_name TEXT NOT NULL,
+            original_name TEXT NOT NULL,
+            sha256 TEXT NOT NULL,
+            width INTEGER NOT NULL DEFAULT 0,
+            height INTEGER NOT NULL DEFAULT 0,
+            file_size INTEGER NOT NULL DEFAULT 0,
+            thumbnail_path TEXT NOT NULL DEFAULT '',
+            dominant_colors TEXT NOT NULL DEFAULT '[]',
+            rating TEXT NOT NULL DEFAULT 'general',
+            notes TEXT NOT NULL DEFAULT '',
+            creator TEXT NOT NULL DEFAULT '',
+            source_name TEXT NOT NULL DEFAULT '',
+            source_url TEXT NOT NULL DEFAULT '',
+            ocr_full_text TEXT NOT NULL DEFAULT '',
+            tag_status TEXT NOT NULL DEFAULT 'untagged',
+            tag_error TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            tagged_at TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_images_folder ON images(folder_id);
+        CREATE INDEX IF NOT EXISTS idx_images_sha256 ON images(sha256);
+        CREATE INDEX IF NOT EXISTS idx_images_status ON images(tag_status);
+        CREATE INDEX IF NOT EXISTS idx_images_rating ON images(rating);
+
+        CREATE TABLE IF NOT EXISTS tags (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            category TEXT NOT NULL DEFAULT 'general'
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tags_name ON tags(name);
+
+        CREATE TABLE IF NOT EXISTS image_tags (
+            image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+            tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+            status TEXT NOT NULL,
+            source TEXT NOT NULL,
+            confidence REAL NOT NULL DEFAULT 1.0,
+            PRIMARY KEY (image_id, tag_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_image_tags_tag_status ON image_tags(tag_id, status);
+        CREATE INDEX IF NOT EXISTS idx_image_tags_image_status ON image_tags(image_id, status);
+
+        CREATE TABLE IF NOT EXISTS ocr_blocks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+            text TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            bbox_json TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ocr_blocks_image ON ocr_blocks(image_id);
+
+        CREATE TABLE IF NOT EXISTS image_embeddings (
+            image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+            dim INTEGER NOT NULL,
+            vector BLOB NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS rename_history (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            batch_id TEXT NOT NULL,
+            image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+            old_path TEXT NOT NULL,
+            new_path TEXT NOT NULL,
+            undone INTEGER NOT NULL DEFAULT 0,
+            renamed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_rename_history_batch ON rename_history(batch_id);
+        CREATE INDEX IF NOT EXISTS idx_rename_history_image ON rename_history(image_id);
+
+        CREATE TABLE IF NOT EXISTS smart_views (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            icon TEXT NOT NULL DEFAULT 'bookmark',
+            query_json TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE VIRTUAL TABLE IF NOT EXISTS images_fts USING fts5(
+            file_name,
+            notes,
+            ocr_full_text,
+            confirmed_tags,
+            searchable_tags,
+            tokenize = 'unicode61 remove_diacritics 2'
+        );
+        "#,
+    )?;
+
+    // Seed default smart views on first initialization
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM smart_views", [], |r| r.get(0))?;
+    if count == 0 {
+        let defaults = [
+            (
+                "Memes & Text (OCR)",
+                "file-text",
+                r#"{"query":"","semantic":false,"hasOcr":true}"#,
+                1,
+            ),
+            (
+                "NSFW / Explicit",
+                "flame",
+                r#"{"query":"","semantic":false,"rating":"nsfw"}"#,
+                2,
+            ),
+            (
+                "Ungetaggt",
+                "clock",
+                r#"{"query":"","semantic":false,"tagStatus":"untagged"}"#,
+                3,
+            ),
+        ];
+        for (name, icon, qjson, order) in defaults {
+            conn.execute(
+                "INSERT OR IGNORE INTO smart_views (name, icon, query_json, sort_order) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![name, icon, qjson, order],
+            )?;
+        }
+    }
+
+    // One-time migration: turn off auto_tag on existing folders & stop unrequested pending queue items
+    let migrated: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'manual_tagging_default_v2'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if migrated.is_none() {
+        conn.execute("UPDATE folders SET auto_tag = 0", [])?;
+        conn.execute(
+            "UPDATE images SET tag_status = 'untagged' WHERE tag_status IN ('pending', 'processing') AND tagged_at IS NULL",
+            [],
+        )?;
+        conn.execute(
+            "UPDATE smart_views SET name = 'Ungetaggt', query_json = '{\"query\":\"\",\"semantic\":false,\"tagStatus\":\"untagged\"}' WHERE name = 'Warteschlange (Ungetaggt)'",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('manual_tagging_default_v2', '1')",
+            [],
+        )?;
+    }
+
+    Ok(())
+}

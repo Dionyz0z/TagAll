@@ -1,0 +1,192 @@
+use crate::db::{list_folders, FolderRecord};
+use crate::indexer::{scan_folder, ScanSummary};
+use crate::state::SharedState;
+use rusqlite::params;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::State;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddFolderResponse {
+    pub folder: FolderRecord,
+    pub scan: ScanSummary,
+}
+
+#[tauri::command]
+pub fn list_watched_folders(state: State<'_, Arc<SharedState>>) -> Result<Vec<FolderRecord>, String> {
+    let conn = state.db.lock();
+    list_folders(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_watched_folder(
+    state: State<'_, Arc<SharedState>>,
+    path: String,
+    auto_tag: Option<bool>,
+    auto_rename: Option<bool>,
+    rename_template: Option<String>,
+) -> Result<AddFolderResponse, String> {
+    let folder_path = PathBuf::from(&path);
+    if !folder_path.is_dir() {
+        return Err(format!("Ordner existiert nicht: {path}"));
+    }
+
+    let auto_tag = auto_tag.unwrap_or(false);
+    let auto_rename = auto_rename.unwrap_or(false);
+    let tpl = rename_template.unwrap_or_else(|| "{id}_{tags}".to_string());
+
+    let folder_id: i64 = {
+        let conn = state.db.lock();
+        conn.execute(
+            "INSERT INTO folders (path, auto_tag, auto_rename, rename_template, enabled)
+             VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(path) DO UPDATE SET
+                auto_tag = excluded.auto_tag,
+                auto_rename = excluded.auto_rename,
+                rename_template = excluded.rename_template,
+                enabled = 1",
+            params![path, auto_tag as i64, auto_rename as i64, tpl],
+        )
+        .map_err(|e| e.to_string())?;
+
+        conn.query_row("SELECT id FROM folders WHERE path = ?1", params![path], |r| {
+            r.get(0)
+        })
+        .map_err(|e| e.to_string())?
+    };
+
+    let _ = state.watcher.watch_folder(&folder_path);
+
+    let state_clone = Arc::clone(&state);
+    let scan_path = folder_path.clone();
+    let scan = tokio::task::spawn_blocking(move || {
+        scan_folder(
+            &state_clone.db,
+            &state_clone.vector_index,
+            folder_id,
+            &scan_path,
+            auto_tag,
+            &state_clone.thumb_dir,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    if !scan.new_image_ids.is_empty() {
+        state.worker_wake.notify_one();
+    }
+
+    let folder = {
+        let conn = state.db.lock();
+        list_folders(&conn)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|f| f.id == folder_id)
+            .ok_or_else(|| "Ordner nach Anlage nicht gefunden".to_string())?
+    };
+
+    Ok(AddFolderResponse { folder, scan })
+}
+
+#[tauri::command]
+pub fn update_folder_settings(
+    state: State<'_, Arc<SharedState>>,
+    folder_id: i64,
+    auto_tag: bool,
+    auto_rename: bool,
+    rename_template: String,
+) -> Result<Vec<FolderRecord>, String> {
+    let conn = state.db.lock();
+    conn.execute(
+        "UPDATE folders SET auto_tag = ?1, auto_rename = ?2, rename_template = ?3 WHERE id = ?4",
+        params![auto_tag as i64, auto_rename as i64, rename_template, folder_id],
+    )
+    .map_err(|e| e.to_string())?;
+    list_folders(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn remove_watched_folder(
+    state: State<'_, Arc<SharedState>>,
+    folder_id: i64,
+) -> Result<Vec<FolderRecord>, String> {
+    let (folder_path, removed_ids): (Option<String>, Vec<i64>) = {
+        let conn = state.db.lock();
+        let fpath: Option<String> = conn
+            .query_row(
+                "SELECT path FROM folders WHERE id = ?1",
+                params![folder_id],
+                |r| r.get(0),
+            )
+            .ok();
+
+        let mut stmt = conn
+            .prepare("SELECT id FROM images WHERE folder_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let ids: Vec<i64> = stmt
+            .query_map(params![folder_id], |r| r.get(0))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+
+        for &id in &ids {
+            let _ = conn.execute("DELETE FROM images_fts WHERE rowid = ?1", params![id]);
+        }
+        conn.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])
+            .map_err(|e| e.to_string())?;
+
+        (fpath, ids)
+    };
+
+    if let Some(p) = folder_path {
+        state.watcher.unwatch_folder(std::path::Path::new(&p));
+    }
+    if !removed_ids.is_empty() {
+        let mut v = state.vector_index.write();
+        for id in removed_ids {
+            v.remove(id);
+        }
+    }
+
+    let conn = state.db.lock();
+    list_folders(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn rescan_watched_folder(
+    state: State<'_, Arc<SharedState>>,
+    folder_id: i64,
+) -> Result<ScanSummary, String> {
+    let (path_str, auto_tag): (String, bool) = {
+        let conn = state.db.lock();
+        conn.query_row(
+            "SELECT path, auto_tag FROM folders WHERE id = ?1",
+            params![folder_id],
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+        )
+        .map_err(|e| e.to_string())?
+    };
+
+    let state_clone = Arc::clone(&state);
+    let summary = tokio::task::spawn_blocking(move || {
+        scan_folder(
+            &state_clone.db,
+            &state_clone.vector_index,
+            folder_id,
+            std::path::Path::new(&path_str),
+            auto_tag,
+            &state_clone.thumb_dir,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+
+    if !summary.new_image_ids.is_empty() {
+        state.worker_wake.notify_one();
+    }
+    Ok(summary)
+}

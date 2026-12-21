@@ -1,0 +1,45 @@
+use crate::renamer::{
+    execute_batch_rename, preview_rename, undo_last_rename_for_image, undo_rename_batch,
+    BatchRenameResult, RenameOptions, RenamePreviewItem,
+};
+use crate::state::SharedState;
+use std::sync::Arc;
+use tauri::State;
+
+#[tauri::command]
+pub fn preview_batch_rename(
+    state: State<'_, Arc<SharedState>>,
+    image_ids: Vec<i64>,
+    options: RenameOptions,
+) -> Result<Vec<RenamePreviewItem>, String> {
+    let conn = state.db.lock();
+    preview_rename(&conn, &image_ids, &options).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn apply_batch_rename(
+    state: State<'_, Arc<SharedState>>,
+    image_ids: Vec<i64>,
+    options: RenameOptions,
+) -> Result<BatchRenameResult, String> {
+    let conn = state.db.lock();
+    execute_batch_rename(&conn, &image_ids, &options).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn undo_batch_rename(
+    state: State<'_, Arc<SharedState>>,
+    batch_id: String,
+) -> Result<usize, String> {
+    let conn = state.db.lock();
+    undo_rename_batch(&conn, &batch_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn undo_single_image_rename(
+    state: State<'_, Arc<SharedState>>,
+    image_id: i64,
+) -> Result<Option<String>, String> {
+    let conn = state.db.lock();
+    undo_last_rename_for_image(&conn, image_id).map_err(|e| e.to_string())
+}
