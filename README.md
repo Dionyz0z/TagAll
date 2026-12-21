@@ -4,7 +4,7 @@ Lokaler KI-Bild-Tagger, Hybrid-Suchmaschine (Tags, OCR & Bedeutung) und Booru-St
 
 ## Features
 
-- **100 % Lokal & Privat**: Alle Modelle laufen lokal über ONNX Runtime (`ort` v2 mit `DirectML`-GPU-Beschleunigung für DirectX-12-Grafikkarten wie RTX 2060 SUPER sowie automatischem CPU-Fallback).
+- **100 % Lokal & Privat**: Alle Modelle laufen lokal über ONNX Runtime (`ort` v2 mit `DirectML`-GPU-Beschleunigung für DirectX-12-Grafikkarten wie Nvidia RTX (4GB VRAM) sowie automatischem CPU-Fallback).
 - **3 Modulare KI-Pipelines (wie in Refern)**:
   1. **CAFormer B36 (`caformer_b36.dbv4-full`)**: 12.476 Danbooru-v4-Tags im `snake_case`-Stil (`1girl`, `animal_ears`, `bangs`, `black_hair`, `blush`, Charaktere & NSFW-Rating).
   2. **SigLIP 2 Base (`384×384`)**: Zweisprachige semantische Bedeutungssuche auf Deutsch & Englisch (`768-D` Vektoren) + Zero-Shot-Tags für Memes, Screenshots und Fotos.
