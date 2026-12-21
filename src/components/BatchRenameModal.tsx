@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ArrowRight, Check, FileEdit, Undo2, X } from "lucide-react";
 import { api } from "../lib/tauri";
+import { useI18n } from "../i18n";
 import type { RenameOptions, RenamePreviewItem } from "../types/models";
 
 interface BatchRenameModalProps {
@@ -24,6 +25,7 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
   onRenamed,
   onBatchUndone,
 }) => {
+  const { t } = useI18n();
   const [previews, setPreviews] = useState<RenamePreviewItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
@@ -71,34 +73,40 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-4xl bg-[#18191e] border border-[#2c2f3a] rounded-xl shadow-2xl flex flex-col max-h-[86vh] overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-4xl bg-[#17171a] border border-white/[0.08] rounded-xl shadow-2xl flex flex-col max-h-[86vh] overflow-hidden"
+      >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#262932] flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-white/[0.06] flex items-center justify-between">
           <div className="flex items-center gap-2">
             <FileEdit className="w-4 h-4 text-indigo-400" />
             <h2 className="text-sm font-semibold text-zinc-100">
-              Smart Booru-Umbenennung ({targetImageIds.length}{" "}
-              {targetImageIds.length === 1 ? "Bild" : "Bilder"})
+              {t("rename.title", { count: targetImageIds.length })}
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-zinc-400 hover:text-zinc-100 cursor-pointer"
+            className="p-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Configuration Controls */}
-        <div className="p-4 border-b border-[#262932] bg-[#141519] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div className="p-4 border-b border-white/[0.06] bg-[#141416] grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div className="space-y-2">
             <label className="block text-zinc-400">
-              Dateinamen-Muster (Platzhalter:{" "}
-              <code className="text-indigo-300">{"{id}"}</code>,{" "}
-              <code className="text-indigo-300">{"{tags}"}</code>,{" "}
-              <code className="text-indigo-300">{"{orig}"}</code>)
+              {t("rename.templateLabel", {
+                id: "{id}",
+                tags: "{tags}",
+                orig: "{orig}",
+              })}
             </label>
             <input
               type="text"
@@ -106,11 +114,11 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
               onChange={(e) =>
                 onChangeOptions({ ...options, template: e.target.value })
               }
-              className="w-full bg-[#1d1f26] border border-[#2e323e] rounded-md px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-indigo-500"
+              className="w-full bg-[#111113] border border-white/[0.08] rounded-md px-3 py-1.5 text-xs font-mono text-zinc-100 focus:outline-none focus:border-indigo-500"
             />
             <div className="flex items-center justify-between pt-1">
               <span className="text-zinc-400">
-                Max. Tags im Dateinamen:{" "}
+                {t("rename.maxTags")}{" "}
                 <strong className="text-zinc-200">{options.maxTags}</strong>
               </span>
               <input
@@ -142,10 +150,7 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
                 }
                 className="accent-indigo-500"
               />
-              <span>
-                Vorhandene Nummer am Anfang behalten (z. B.{" "}
-                <code className="text-zinc-400">21009_...</code>)
-              </span>
+              <span>{t("rename.keepNumericId")}</span>
             </label>
 
             <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
@@ -160,7 +165,7 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
                 }
                 className="accent-indigo-500"
               />
-              <span>Durchsuchbare KI-Vorschläge mit einbeziehen</span>
+              <span>{t("rename.includeSuggestions")}</span>
             </label>
 
             <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
@@ -175,29 +180,38 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
                 }
                 className="accent-indigo-500"
               />
-              <span>
-                Meta-/Rating-Tags ausblenden (z. B.{" "}
-                <code className="text-zinc-400">highres, explicit</code>)
-              </span>
+              <span>{t("rename.excludeMeta")}</span>
+            </label>
+
+            <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={options.ignoreCharacterTags}
+                onChange={(e) =>
+                  onChangeOptions({
+                    ...options,
+                    ignoreCharacterTags: e.target.checked,
+                  })
+                }
+                className="accent-indigo-500"
+              />
+              <span>{t("rename.ignoreCharacters")}</span>
             </label>
           </div>
         </div>
 
-        {/* Optional 1-Click Batch Undo Banner */}
+        {/* 1-Click Batch Undo Banner */}
         {lastBatchId && (
-          <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/25 flex items-center justify-between text-xs text-amber-200">
-            <span>
-              Letzte Batch-Umbenennung kann komplett per 1-Klick zurückgesetzt
-              werden.
-            </span>
+          <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/20 flex items-center justify-between text-xs text-amber-200">
+            <span>{t("rename.undoBanner")}</span>
             <button
               type="button"
               disabled={applying}
               onClick={handleUndoLastBatch}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-amber-100 font-medium cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 font-medium cursor-pointer"
             >
               <Undo2 className="w-3.5 h-3.5" />
-              Letzten Batch rückgängig machen
+              {t("rename.undoBatch")}
             </button>
           </div>
         )}
@@ -206,22 +220,24 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
         <div className="flex-1 overflow-y-auto p-4">
           {loading ? (
             <div className="py-12 text-center text-xs text-zinc-500">
-              Berechne Dateinamen-Vorschau...
+              {t("rename.calculating")}
             </div>
           ) : (
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="border-b border-[#272a34] text-[11px] text-zinc-500">
-                  <th className="py-2 pr-3 font-medium">Aktueller Name</th>
+                <tr className="border-b border-white/[0.06] text-[11px] text-zinc-500">
+                  <th className="py-2 pr-3 font-medium">
+                    {t("rename.colCurrent")}
+                  </th>
                   <th className="py-2 px-2 w-6"></th>
                   <th className="py-2 pl-3 font-medium">
-                    Neuer Booru-Dateiname
+                    {t("rename.colNew")}
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#20222a] font-mono text-[11px]">
+              <tbody className="divide-y divide-white/[0.04] font-mono text-[11px]">
                 {previews.map((item) => (
-                  <tr key={item.imageId} className="hover:bg-[#1e2028]">
+                  <tr key={item.imageId} className="hover:bg-white/[0.03]">
                     <td className="py-2 pr-3 text-zinc-400 break-all">
                       {item.oldName}
                     </td>
@@ -243,18 +259,20 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-[#262932] bg-[#141519] flex items-center justify-between text-xs">
+        <div className="px-5 py-3 border-t border-white/[0.06] bg-[#141416] flex items-center justify-between text-xs">
           <span className="text-zinc-400">
-            {actionableCount} von {previews.length} Dateien werden vor Ort
-            umbenannt
+            {t("rename.summary", {
+              actionable: actionableCount,
+              total: previews.length,
+            })}
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 rounded-md bg-[#232630] hover:bg-[#2c303d] text-zinc-300 cursor-pointer"
+              className="px-3.5 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
             >
-              Schließen
+              {t("common.close")}
             </button>
             <button
               type="button"
@@ -264,8 +282,8 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
             >
               <Check className="w-3.5 h-3.5" />
               {applying
-                ? "Benenne um..."
-                : `${actionableCount} Dateien umbenennen`}
+                ? t("rename.applying")
+                : t("rename.applyBtn", { count: actionableCount })}
             </button>
           </div>
         </div>

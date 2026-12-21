@@ -43,7 +43,7 @@ fn get_ort_env() -> Result<&'static Environment> {
     let _ = GLOBAL_ORT_ENV.set(env);
     GLOBAL_ORT_ENV
         .get()
-        .context("Konnte globale ONNX-Runtime-Umgebung nicht initialisieren")
+        .context("Failed to initialize global ONNX Runtime environment")
 }
 
 fn try_build_gpu_session(env: &Environment, model_path: &Path) -> Result<Session> {
@@ -80,7 +80,7 @@ pub fn build_ort_session(model_path: &Path, prefer_gpu: bool) -> Result<(Session
 
     let cpu_session = try_build_cpu_session(env, model_path).with_context(|| {
         format!(
-            "ONNX-Modell konnte nicht geladen werden: {}",
+            "Failed to load ONNX model: {}",
             model_path.display()
         )
     })?;
@@ -108,7 +108,7 @@ impl AiRuntime {
             pp_ocr: None,
             last_used: Instant::now(),
             active_provider: if prefer_gpu {
-                "DirectML (Bereit)".to_string()
+                "DirectML (Ready)".to_string()
             } else {
                 "CPU".to_string()
             },

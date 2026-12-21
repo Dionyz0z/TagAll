@@ -8,7 +8,7 @@ pub mod state;
 use crate::ai::worker::spawn_background_worker;
 use crate::db::{get_setting, set_setting};
 use crate::indexer::{
-    find_matching_folder_for_path, index_single_file, media::extract_dominant_colors,
+    find_matching_folder_for_path, index_single_file, media::regenerate_media_extras,
 };
 use crate::state::SharedState;
 use rusqlite::params;
@@ -64,14 +64,14 @@ pub fn run() {
             // Background ONNX DirectML Auto-Tagging worker
             spawn_background_worker(app.handle().clone(), Arc::clone(&shared_state));
 
-            // One-time background migration to upgrade already-indexed image palettes to OkLab v2
+            // One-time background migration to upgrade already-indexed image palettes (dominant + accents) and 640px thumbnails
             let state_for_colors = Arc::clone(&shared_state);
             let app_for_colors = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let _ = tokio::task::spawn_blocking(move || {
                     let needs_upgrade = {
                         let conn = state_for_colors.db.lock();
-                        get_setting(&conn, "color_palette_oklab_v2")
+                        get_setting(&conn, "media_extras_v3")
                             .ok()
                             .flatten()
                             .is_none()
@@ -94,13 +94,15 @@ pub fn run() {
                     for (img_id, fpath) in rows {
                         let p = Path::new(&fpath);
                         if p.is_file() {
-                            if let Ok(img) = image::open(p) {
-                                let colors = extract_dominant_colors(&img, 5);
+                            if let Ok((colors, thumb_path)) =
+                                regenerate_media_extras(p, &state_for_colors.thumb_dir)
+                            {
                                 if let Ok(cjson) = serde_json::to_string(&colors) {
+                                    let thumb_str = thumb_path.to_string_lossy().to_string();
                                     let conn = state_for_colors.db.lock();
                                     let _ = conn.execute(
-                                        "UPDATE images SET dominant_colors = ?1 WHERE id = ?2",
-                                        params![cjson, img_id],
+                                        "UPDATE images SET dominant_colors = ?1, thumbnail_path = ?2 WHERE id = ?3",
+                                        params![cjson, thumb_str, img_id],
                                     );
                                 }
                             }
@@ -108,7 +110,7 @@ pub fn run() {
                     }
                     {
                         let conn = state_for_colors.db.lock();
-                        let _ = set_setting(&conn, "color_palette_oklab_v2", "1");
+                        let _ = set_setting(&conn, "media_extras_v3", "1");
                     }
                     let _ = app_for_colors.emit("library://image-added", 0i64);
                 })
@@ -134,6 +136,7 @@ pub fn run() {
             commands::images::delete_ocr_block,
             commands::images::clear_batch_ocr,
             commands::images::get_tagging_queue_stats,
+            commands::images::recompute_media_extras,
             commands::tags::add_manual_tag,
             commands::tags::remove_image_tag,
             commands::tags::promote_suggestion_tag,
@@ -144,6 +147,8 @@ pub fn run() {
             commands::search::get_smart_views,
             commands::search::save_smart_view,
             commands::search::delete_smart_view,
+            commands::settings::get_tag_thresholds,
+            commands::settings::set_tag_thresholds,
             commands::renamer::preview_batch_rename,
             commands::renamer::apply_batch_rename,
             commands::renamer::undo_batch_rename,
@@ -154,5 +159,5 @@ pub fn run() {
             commands::models::unload_vram_models,
         ])
         .run(tauri::generate_context!())
-        .expect("Fehler beim Starten von TagAll");
+        .expect("Failed to start TagAll");
 }

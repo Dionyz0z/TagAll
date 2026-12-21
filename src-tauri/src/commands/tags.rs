@@ -16,7 +16,7 @@ pub fn add_manual_tag(
 ) -> Result<Option<ImageDetail>, String> {
     let clean = normalize_tag_name(&tag_name);
     if clean.is_empty() {
-        return Err("Tag-Name darf nicht leer sein".to_string());
+        return Err("Tag name cannot be empty".to_string());
     }
     let cat = category.unwrap_or_else(|| "general".to_string());
     let conn = state.db.lock();

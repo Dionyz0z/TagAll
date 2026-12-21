@@ -1,5 +1,5 @@
 use crate::ai::build_ort_session;
-use crate::db::normalize_tag_name;
+use crate::db::{normalize_tag_name, TAG_STORE_FLOOR};
 use anyhow::{anyhow, Context, Result};
 use image::{imageops::FilterType, DynamicImage, GenericImageView, Rgb, RgbImage};
 use ndarray::Array4;
@@ -19,7 +19,6 @@ pub struct CaformerPrediction {
     pub name: String,
     pub category: String,
     pub confidence: f32,
-    pub status: String, // searchable_suggestion | uncertain_idea
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +70,7 @@ fn map_danbooru_category(raw: &str) -> String {
 
 fn load_selected_tags_csv(csv_path: &Path) -> Result<Vec<TagVocabItem>> {
     let mut rdr = csv::Reader::from_path(csv_path)
-        .with_context(|| format!("Konnte selected_tags.csv nicht lesen: {}", csv_path.display()))?;
+        .with_context(|| format!("Failed to read selected_tags.csv: {}", csv_path.display()))?;
     let headers = rdr.headers()?.clone();
 
     let name_idx = headers
@@ -95,7 +94,7 @@ fn load_selected_tags_csv(csv_path: &Path) -> Result<Vec<TagVocabItem>> {
     }
 
     if vocab.is_empty() {
-        return Err(anyhow!("selected_tags.csv enthält keine Tags"));
+        return Err(anyhow!("selected_tags.csv contains no tags"));
     }
     Ok(vocab)
 }
@@ -187,8 +186,7 @@ impl CaformerTagger {
         let needs_sigmoid = raw_scores.iter().take(64).any(|&v| v < -0.001 || v > 1.001);
 
         let mut best_rating = ("general".to_string(), 0.0f32);
-        let mut searchable: Vec<CaformerPrediction> = Vec::new();
-        let mut uncertain: Vec<CaformerPrediction> = Vec::new();
+        let mut tags: Vec<CaformerPrediction> = Vec::new();
 
         for (idx, item) in self.vocab.iter().enumerate() {
             let Some(&raw_v) = raw_scores.get(idx) else {
@@ -208,60 +206,30 @@ impl CaformerTagger {
                 continue;
             }
 
-            let high_thresh = if item.category == "character" {
-                0.50
-            } else {
-                0.35
-            };
-            let low_thresh = if item.category == "character" {
-                0.30
-            } else {
-                0.18
-            };
-
-            if prob >= high_thresh {
-                searchable.push(CaformerPrediction {
+            if prob >= TAG_STORE_FLOOR {
+                tags.push(CaformerPrediction {
                     name: item.name.clone(),
                     category: item.category.clone(),
                     confidence: prob,
-                    status: "searchable_suggestion".to_string(),
-                });
-            } else if prob >= low_thresh {
-                uncertain.push(CaformerPrediction {
-                    name: item.name.clone(),
-                    category: item.category.clone(),
-                    confidence: prob,
-                    status: "uncertain_idea".to_string(),
                 });
             }
         }
 
-        searchable.sort_by(|a, b| {
+        tags.sort_by(|a, b| {
             b.confidence
                 .partial_cmp(&a.confidence)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        searchable.truncate(35);
-
-        uncertain.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        uncertain.truncate(20);
+        tags.truncate(150);
 
         if (best_rating.0 == "explicit" || best_rating.0 == "questionable") && best_rating.1 >= 0.35
         {
-            searchable.push(CaformerPrediction {
+            tags.push(CaformerPrediction {
                 name: "nsfw".to_string(),
                 category: "rating".to_string(),
                 confidence: best_rating.1,
-                status: "searchable_suggestion".to_string(),
             });
         }
-
-        let mut tags = searchable;
-        tags.extend(uncertain);
 
         Ok(CaformerOutput {
             rating: best_rating.0,

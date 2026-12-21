@@ -138,7 +138,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
                 2,
             ),
             (
-                "Ungetaggt",
+                "Untagged",
                 "clock",
                 r#"{"query":"","semantic":false,"tagStatus":"untagged"}"#,
                 3,
@@ -172,6 +172,25 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         )?;
         conn.execute(
             "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('manual_tagging_default_v2', '1')",
+            [],
+        )?;
+    }
+
+    // One-time migration: rename built-in German smart views to English
+    let sv_migrated: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'smart_views_en_v1'",
+            [],
+            |r| r.get(0),
+        )
+        .ok();
+    if sv_migrated.is_none() {
+        conn.execute(
+            "UPDATE smart_views SET name = 'Untagged', query_json = '{\"query\":\"\",\"semantic\":false,\"tagStatus\":\"untagged\"}' WHERE name IN ('Ungetaggt', 'Warteschlange (Ungetaggt)')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('smart_views_en_v1', '1')",
             [],
         )?;
     }

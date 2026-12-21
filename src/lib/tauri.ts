@@ -4,15 +4,16 @@ import type {
   BatchRenameResult,
   FolderRecord,
   ImageDetail,
-  ImageSummary,
   ModelsOverviewDto,
   QueueStats,
   RenameOptions,
   RenamePreviewItem,
   ScanSummary,
   SearchParams,
+  SearchResponse,
   SmartView,
   TagCount,
+  TagThresholds,
 } from "../types/models";
 
 export function toAssetUrl(filePath: string): string {
@@ -90,6 +91,8 @@ export const api = {
   clearBatchOcr: (imageIds: number[]) =>
     invoke<number>("clear_batch_ocr", { imageIds }),
   getQueueStats: () => invoke<QueueStats>("get_tagging_queue_stats"),
+  recomputeMediaExtras: (imageIds: number[] | null) =>
+    invoke<number>("recompute_media_extras", { imageIds }),
 
   // Tags
   addManualTag: (imageId: number, tagName: string, category?: string) =>
@@ -113,12 +116,17 @@ export const api = {
 
   // Search & Smart Views
   queryImages: (params: SearchParams) =>
-    invoke<ImageSummary[]>("query_images", { params }),
+    invoke<SearchResponse>("query_images", { params }),
   getSmartViews: () => invoke<SmartView[]>("get_smart_views"),
   saveSmartView: (name: string, queryJson: string, icon?: string) =>
     invoke<SmartView[]>("save_smart_view", { name, icon, queryJson }),
   deleteSmartView: (viewId: number) =>
     invoke<SmartView[]>("delete_smart_view", { viewId }),
+
+  // Settings
+  getTagThresholds: () => invoke<TagThresholds>("get_tag_thresholds"),
+  setTagThresholds: (thresholds: TagThresholds) =>
+    invoke<TagThresholds>("set_tag_thresholds", { thresholds }),
 
   // Renamer
   previewBatchRename: (imageIds: number[], options: RenameOptions) =>

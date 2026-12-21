@@ -131,6 +131,143 @@ pub struct SearchParams {
     pub limit: Option<usize>,
 }
 
+pub const TAG_STORE_FLOOR: f32 = 0.15;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagThresholds {
+    pub general_active: f32,
+    pub general_uncertain: f32,
+    pub character_active: f32,
+    pub character_uncertain: f32,
+}
+
+impl Default for TagThresholds {
+    fn default() -> Self {
+        Self {
+            general_active: 0.50,
+            general_uncertain: 0.25,
+            character_active: 0.75,
+            character_uncertain: 0.50,
+        }
+    }
+}
+
+impl TagThresholds {
+    pub fn sanitized(self) -> Self {
+        let general_active = self.general_active.clamp(TAG_STORE_FLOOR, 0.99);
+        let general_uncertain = self.general_uncertain.clamp(TAG_STORE_FLOOR, general_active);
+        let character_active = self.character_active.clamp(TAG_STORE_FLOOR, 0.99);
+        let character_uncertain = self
+            .character_uncertain
+            .clamp(TAG_STORE_FLOOR, character_active);
+        Self {
+            general_active,
+            general_uncertain,
+            character_active,
+            character_uncertain,
+        }
+    }
+}
+
+pub fn load_tag_thresholds(conn: &Connection) -> TagThresholds {
+    match get_setting(conn, "tag_thresholds") {
+        Ok(Some(json)) => serde_json::from_str::<TagThresholds>(&json)
+            .map(TagThresholds::sanitized)
+            .unwrap_or_default(),
+        _ => TagThresholds::default(),
+    }
+}
+
+pub fn save_tag_thresholds(conn: &Connection, thresholds: &TagThresholds) -> Result<TagThresholds> {
+    let clean = thresholds.sanitized();
+    let json = serde_json::to_string(&clean)?;
+    set_setting(conn, "tag_thresholds", &json)?;
+    Ok(clean)
+}
+
+pub fn classify_tag_status(category: &str, conf: f32, t: &TagThresholds) -> &'static str {
+    if category == "character" {
+        if conf >= t.character_active {
+            "searchable_suggestion"
+        } else if conf >= t.character_uncertain {
+            "uncertain_idea"
+        } else {
+            "hidden"
+        }
+    } else if conf >= t.general_active {
+        "searchable_suggestion"
+    } else if conf >= t.general_uncertain {
+        "uncertain_idea"
+    } else {
+        "hidden"
+    }
+}
+
+pub fn reclassify_auto_tags(conn: &Connection, t: &TagThresholds) -> Result<usize> {
+    let clean = t.sanitized();
+    // Round slider f32 thresholds to 4 decimal places as f64 so e.g. 0.20f32 doesn't become 0.20000000298 in SQLite
+    let round4 = |v: f32| (v as f64 * 10000.0).round() / 10000.0;
+    conn.execute_batch("BEGIN")?;
+    let res = (|| -> Result<usize> {
+        let changed = conn.execute(
+            "UPDATE image_tags
+             SET status = CASE
+                WHEN (SELECT category FROM tags WHERE tags.id = image_tags.tag_id) = 'character' THEN
+                    CASE
+                        WHEN confidence >= ?3 THEN 'searchable_suggestion'
+                        WHEN confidence >= ?4 THEN 'uncertain_idea'
+                        ELSE 'hidden'
+                    END
+                ELSE
+                    CASE
+                        WHEN confidence >= ?1 THEN 'searchable_suggestion'
+                        WHEN confidence >= ?2 THEN 'uncertain_idea'
+                        ELSE 'hidden'
+                    END
+             END
+             WHERE source IN ('caformer', 'siglip2')
+               AND status IN ('searchable_suggestion', 'uncertain_idea', 'hidden')",
+            params![
+                round4(clean.general_active),
+                round4(clean.general_uncertain),
+                round4(clean.character_active),
+                round4(clean.character_uncertain)
+            ],
+        )?;
+
+        let image_ids: Vec<i64> = {
+            let mut stmt = conn.prepare("SELECT id FROM images")?;
+            let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+            rows.flatten().collect()
+        };
+        for img_id in image_ids {
+            sync_image_fts(conn, img_id)?;
+        }
+        Ok(changed)
+    })();
+
+    match res {
+        Ok(n) => {
+            conn.execute_batch("COMMIT")?;
+            Ok(n)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResponse {
+    pub images: Vec<ImageSummary>,
+    pub semantic_active: bool,
+    pub semantic_error: Option<String>,
+    pub missing_embeddings: i64,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueStats {
@@ -146,7 +283,7 @@ pub fn open_db(db_path: &Path) -> Result<Connection> {
         std::fs::create_dir_all(parent)?;
     }
     let conn = Connection::open(db_path)
-        .with_context(|| format!("Konnte SQLite-Datenbank nicht öffnen: {}", db_path.display()))?;
+        .with_context(|| format!("Failed to open SQLite database: {}", db_path.display()))?;
     schema::init_schema(&conn)?;
     Ok(conn)
 }
@@ -572,45 +709,41 @@ pub fn search_images(
         }
     }
 
-    // 3. Load candidate images matching structural filters
-    let mut sql = String::from(
-        "SELECT id, folder_id, file_path, file_name, thumbnail_path, width, height, file_size,
-                rating, tag_status, dominant_colors, (ocr_full_text != '') as has_ocr
-         FROM images WHERE 1=1",
-    );
+    // 3. Load candidate images matching structural filters (+ track missing embeddings)
+    let mut filter_where = String::from(" WHERE 1=1");
     let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
 
     if let Some(fid) = params_in.folder_id {
-        sql.push_str(" AND folder_id = ?");
+        filter_where.push_str(" AND folder_id = ?");
         sql_params.push(fid.into());
     }
     if params_in.hide_nsfw {
-        sql.push_str(" AND rating IN ('general', 'sensitive')");
+        filter_where.push_str(" AND rating IN ('general', 'sensitive')");
     } else if let Some(ref rating) = params_in.rating {
         if rating == "nsfw" {
-            sql.push_str(" AND rating IN ('questionable', 'explicit')");
+            filter_where.push_str(" AND rating IN ('questionable', 'explicit')");
         } else if !rating.is_empty() && rating != "all" {
-            sql.push_str(" AND rating = ?");
+            filter_where.push_str(" AND rating = ?");
             sql_params.push(rating.clone().into());
         }
     }
     if let Some(has_ocr) = params_in.has_ocr {
         if has_ocr {
-            sql.push_str(" AND ocr_full_text != ''");
+            filter_where.push_str(" AND ocr_full_text != ''");
         } else {
-            sql.push_str(" AND ocr_full_text = ''");
+            filter_where.push_str(" AND ocr_full_text = ''");
         }
     }
     if let Some(ref st) = params_in.tag_status {
         if !st.is_empty() && st != "all" {
-            sql.push_str(" AND tag_status = ?");
+            filter_where.push_str(" AND tag_status = ?");
             sql_params.push(st.clone().into());
         }
     }
     for req_tag in &params_in.required_tags {
         let clean = normalize_tag_name(req_tag);
         if !clean.is_empty() {
-            sql.push_str(
+            filter_where.push_str(
                 " AND EXISTS (
                     SELECT 1 FROM image_tags it
                     JOIN tags t ON t.id = it.tag_id
@@ -623,7 +756,7 @@ pub fn search_images(
         }
     }
     for ex_tag in &excluded_tags {
-        sql.push_str(
+        filter_where.push_str(
             " AND NOT EXISTS (
                 SELECT 1 FROM image_tags it
                 JOIN tags t ON t.id = it.tag_id
@@ -635,7 +768,11 @@ pub fn search_images(
         sql_params.push(ex_tag.clone().into());
     }
 
-    sql.push_str(" ORDER BY id DESC");
+    let sql = format!(
+        "SELECT id, folder_id, file_path, file_name, thumbnail_path, width, height, file_size,
+                rating, tag_status, dominant_colors, (ocr_full_text != '') as has_ocr
+         FROM images{filter_where} ORDER BY id DESC"
+    );
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map(rusqlite::params_from_iter(sql_params.iter()), |r| {
@@ -664,35 +801,27 @@ pub fn search_images(
 
     for row in rows {
         let mut item = row?;
-        if has_lexical_query {
+        if use_semantic {
             let fts_hit = fts_ranks.get(&item.id).copied();
             let sem_hit = sem_map.get(&item.id).copied();
 
-            if !use_semantic {
-                // Pure lexical/FTS search: must match FTS
-                let Some(rank) = fts_hit else {
-                    continue;
-                };
-                item.score = Some(1.0 / (60.0 + rank as f32));
-            } else {
-                // Hybrid RRF fusion (FTS5 + SigLIP 2 vector similarity)
-                if fts_hit.is_none() && sem_hit.is_none() {
-                    continue;
-                }
-                let mut rrf = 0.0f32;
-                if let Some(r) = fts_hit {
-                    rrf += 1.2 / (50.0 + r as f32);
-                }
-                if let Some((r, sim)) = sem_hit {
-                    rrf += (1.0 / (50.0 + r as f32)) + sim * 0.15;
-                }
-                item.score = Some(rrf);
+            if fts_hit.is_none() && sem_hit.is_none() {
+                continue;
             }
-        } else if use_semantic {
-            let Some((_, sim)) = sem_map.get(&item.id).copied() else {
+
+            let score = match (sem_hit, fts_hit) {
+                (Some((_, sim)), Some(_)) => sim + 0.04,
+                (Some((_, sim)), None) => sim,
+                (None, Some(r)) => 0.02 / (1.0 + (r as f32) * 0.05),
+                (None, None) => continue,
+            };
+            item.score = Some(score);
+        } else if has_lexical_query {
+            // Pure lexical/FTS search: must match FTS
+            let Some(rank) = fts_ranks.get(&item.id).copied() else {
                 continue;
             };
-            item.score = Some(sim);
+            item.score = Some(1.0 / (60.0 + rank as f32));
         }
 
         candidates.push(item);
@@ -739,6 +868,64 @@ pub fn search_images(
     }
 
     Ok(candidates)
+}
+
+pub fn count_missing_embeddings(conn: &Connection, params_in: &SearchParams) -> Result<i64> {
+    let mut filter_where = String::from(
+        " WHERE NOT EXISTS (SELECT 1 FROM image_embeddings ie WHERE ie.image_id = images.id)",
+    );
+    let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+
+    if let Some(fid) = params_in.folder_id {
+        filter_where.push_str(" AND folder_id = ?");
+        sql_params.push(fid.into());
+    }
+    if params_in.hide_nsfw {
+        filter_where.push_str(" AND rating IN ('general', 'sensitive')");
+    } else if let Some(ref rating) = params_in.rating {
+        if rating == "nsfw" {
+            filter_where.push_str(" AND rating IN ('questionable', 'explicit')");
+        } else if !rating.is_empty() && rating != "all" {
+            filter_where.push_str(" AND rating = ?");
+            sql_params.push(rating.clone().into());
+        }
+    }
+    if let Some(has_ocr) = params_in.has_ocr {
+        if has_ocr {
+            filter_where.push_str(" AND ocr_full_text != ''");
+        } else {
+            filter_where.push_str(" AND ocr_full_text = ''");
+        }
+    }
+    if let Some(ref st) = params_in.tag_status {
+        if !st.is_empty() && st != "all" {
+            filter_where.push_str(" AND tag_status = ?");
+            sql_params.push(st.clone().into());
+        }
+    }
+    for req_tag in &params_in.required_tags {
+        let clean = normalize_tag_name(req_tag);
+        if !clean.is_empty() {
+            filter_where.push_str(
+                " AND EXISTS (
+                    SELECT 1 FROM image_tags it
+                    JOIN tags t ON t.id = it.tag_id
+                    WHERE it.image_id = images.id
+                      AND it.status IN ('confirmed', 'searchable_suggestion')
+                      AND t.name = ?
+                )",
+            );
+            sql_params.push(clean.into());
+        }
+    }
+
+    let sql = format!("SELECT COUNT(*) FROM images{filter_where}");
+    let count: i64 = conn.query_row(
+        &sql,
+        rusqlite::params_from_iter(sql_params.iter()),
+        |r| r.get(0),
+    )?;
+    Ok(count)
 }
 
 #[cfg(test)]
@@ -852,5 +1039,119 @@ mod tests {
         let hits2 = idx.search(&[1.0, 0.0, 0.0, 0.0], 5, 0.1);
         assert_eq!(hits2.len(), 1);
         assert_eq!(hits2[0].0, 20);
+    }
+
+    #[test]
+    fn test_tag_thresholds_reclassify() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (path) VALUES ('C:\\Test')", [])?;
+        let fid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO images (folder_id, file_path, file_name, original_name, sha256)
+             VALUES (?1, 'C:\\Test\\1.png', '1.png', '1.png', 's1')",
+            params![fid],
+        )?;
+        let img_id = conn.last_insert_rowid();
+
+        let g_high = ensure_tag(&conn, "g_high", "general")?;
+        let g_mid = ensure_tag(&conn, "g_mid", "general")?;
+        let g_low = ensure_tag(&conn, "g_low", "general")?;
+        let c_high = ensure_tag(&conn, "c_high", "character")?;
+        let c_mid = ensure_tag(&conn, "c_mid", "character")?;
+        let c_low = ensure_tag(&conn, "c_low", "character")?;
+        let confirmed_t = ensure_tag(&conn, "locked_tag", "general")?;
+
+        for (tid, conf, status) in [
+            (g_high, 0.60, "uncertain_idea"),
+            (g_mid, 0.30, "searchable_suggestion"),
+            (g_low, 0.20, "searchable_suggestion"),
+            (c_high, 0.80, "uncertain_idea"),
+            (c_mid, 0.60, "searchable_suggestion"),
+            (c_low, 0.40, "searchable_suggestion"),
+            (confirmed_t, 0.18, "confirmed"),
+        ] {
+            conn.execute(
+                "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (?1, ?2, ?3, 'caformer', ?4)",
+                params![img_id, tid, status, conf],
+            )?;
+        }
+
+        let defaults = TagThresholds::default();
+        reclassify_auto_tags(&conn, &defaults)?;
+
+        let status_of = |tid: i64| -> String {
+            conn.query_row(
+                "SELECT status FROM image_tags WHERE image_id = ?1 AND tag_id = ?2",
+                params![img_id, tid],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+
+        assert_eq!(status_of(g_high), "searchable_suggestion");
+        assert_eq!(status_of(g_mid), "uncertain_idea");
+        assert_eq!(status_of(g_low), "hidden");
+        assert_eq!(status_of(c_high), "searchable_suggestion");
+        assert_eq!(status_of(c_mid), "uncertain_idea");
+        assert_eq!(status_of(c_low), "hidden");
+        assert_eq!(status_of(confirmed_t), "confirmed");
+
+        let lowered = TagThresholds {
+            general_active: 0.25,
+            general_uncertain: 0.20,
+            character_active: 0.75,
+            character_uncertain: 0.50,
+        };
+        reclassify_auto_tags(&conn, &lowered)?;
+        assert_eq!(status_of(g_mid), "searchable_suggestion");
+        assert_eq!(status_of(g_low), "uncertain_idea");
+        assert_eq!(status_of(confirmed_t), "confirmed");
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_semantic_search_respects_folder_filter() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (path) VALUES ('C:\\F1')", [])?;
+        let f1 = conn.last_insert_rowid();
+        conn.execute("INSERT INTO folders (path) VALUES ('C:\\F2')", [])?;
+        let f2 = conn.last_insert_rowid();
+
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (1, ?1, 'C:\\F1\\a.png', 'a.png', 'a.png', 'h1')",
+            params![f1],
+        )?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (2, ?1, 'C:\\F1\\b.png', 'b.png', 'b.png', 'h2')",
+            params![f1],
+        )?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (3, ?1, 'C:\\F2\\c.png', 'c.png', 'c.png', 'h3')",
+            params![f2],
+        )?;
+
+        let sem_scores = vec![(3, 0.99f32), (2, 0.85f32), (1, 0.42f32)];
+        let res = search_images(
+            &conn,
+            &SearchParams {
+                query: "girl with red scarf".into(),
+                semantic: true,
+                folder_id: Some(f1),
+                ..Default::default()
+            },
+            Some(&sem_scores),
+        )?;
+
+        assert_eq!(res.len(), 2);
+        assert_eq!(res[0].id, 2);
+        assert_eq!(res[1].id, 1);
+        Ok(())
     }
 }

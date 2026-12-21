@@ -1,6 +1,6 @@
 use crate::ai::ImageAiAnalysis;
 use crate::db::{
-    ensure_tag, get_queue_stats, sync_image_fts,
+    classify_tag_status, ensure_tag, get_queue_stats, load_tag_thresholds, sync_image_fts,
     vector_index::encode_f32_blob,
     QueueStats,
 };
@@ -47,32 +47,32 @@ fn persist_analysis(
     )?;
     conn.execute("DELETE FROM ocr_blocks WHERE image_id = ?1", params![image_id])?;
 
-    // Save CAFormer B36 tags
+    let thresholds = load_tag_thresholds(conn);
+
+    // Save CAFormer B36 tags classified against configured live thresholds
     for pred in &analysis.caformer_tags {
         let tag_id = ensure_tag(conn, &pred.name, &pred.category)?;
         if !protected_tag_ids.contains(&tag_id) {
+            let status = classify_tag_status(&pred.category, pred.confidence, &thresholds);
             conn.execute(
                 "INSERT OR REPLACE INTO image_tags (image_id, tag_id, status, source, confidence)
                  VALUES (?1, ?2, ?3, 'caformer', ?4)",
-                params![image_id, tag_id, pred.status, pred.confidence as f64],
+                params![image_id, tag_id, status, pred.confidence as f64],
             )?;
         }
     }
 
-    // Save SigLIP 2 zero-shot general/meme tags
+    // Save SigLIP 2 zero-shot general/meme tags classified against configured live thresholds
     for (tag_name, score) in &analysis.siglip_tags {
         let tag_id = ensure_tag(conn, tag_name, "general")?;
         if !protected_tag_ids.contains(&tag_id) {
-            let status = if *score >= 0.42 {
-                "searchable_suggestion"
-            } else {
-                "uncertain_idea"
-            };
+            let status = classify_tag_status("general", *score, &thresholds);
             conn.execute(
                 "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
                  VALUES (?1, ?2, ?3, 'siglip2', ?4)
                  ON CONFLICT(image_id, tag_id) DO UPDATE SET
-                    confidence = MAX(image_tags.confidence, excluded.confidence)",
+                    confidence = MAX(image_tags.confidence, excluded.confidence),
+                    status = excluded.status",
                 params![image_id, tag_id, status, *score as f64],
             )?;
         }

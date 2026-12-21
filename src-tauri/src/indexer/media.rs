@@ -27,7 +27,7 @@ pub struct MediaMetadata {
 
 pub fn compute_sha256(path: &Path) -> Result<(String, u64)> {
     let mut file = File::open(path)
-        .with_context(|| format!("Datei konnte nicht gelesen werden: {}", path.display()))?;
+        .with_context(|| format!("Failed to read file: {}", path.display()))?;
     let file_size = file.metadata()?.len();
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 65536];
@@ -102,10 +102,10 @@ struct ColorBin {
     lab: [f32; 3],
 }
 
-/// Perceptual OkLab 3D-Histogram Density-Peak + Core-Cluster Quantization.
-/// Samples crisp unblended pixels directly from the image, bins into a 32x32x32 histogram,
-/// seeds centroids by density peaks (avoiding 1-pixel outlier traps), clusters in OkLab space,
-/// and computes the high-density core RGB per cluster so lineart edges don't muddy colors.
+/// Perceptual OkLab 3D-Histogram Density-Peak + Core-Cluster Quantization with Accent Preservation.
+/// Picks up to 3 dominant surface colors by area (from OkLab K-means core clusters),
+/// then up to 2 saturated accent colors directly from histogram bins so small vivid details
+/// (e.g. red eyes, scarf, neon accents on dark art) aren't swallowed by gray background clusters.
 pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 || k == 0 {
@@ -222,7 +222,6 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
     }
 
     // Compute representative RGB using the high-density inner core of each cluster
-    // (prevents dark outline pixels from muddying vibrant surfaces)
     let mut cluster_results: Vec<(f32, [f32; 3], [f32; 3])> = Vec::with_capacity(num_c);
     for ci in 0..num_c {
         let mut member_bins: Vec<(f32, &ColorBin)> = bins
@@ -237,7 +236,6 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
         }
 
         let total_w: f32 = member_bins.iter().map(|(_, b)| b.weight).sum();
-        // Sort members closest to cluster center first and average the core 70% weight
         member_bins.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
         let core_target = total_w * 0.70;
@@ -265,24 +263,105 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
     // Sort clusters by actual pixel area descending
     cluster_results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    // Filter near-duplicate swatches and tiny <0.8% noise specks (while keeping distinct accent colors like eyes/scarf)
-    let min_share = total_opaque as f32 * 0.008;
+    let total_f = total_opaque as f32;
+    let min_share = total_f * 0.008;
     let dedup_d2 = 0.042f32 * 0.042f32;
+    let accent_slots = if k >= 5 { 2 } else { 0 };
+    let dominant_cap = k.saturating_sub(accent_slots).max(1);
     let mut chosen: Vec<([f32; 3], [f32; 3])> = Vec::with_capacity(k);
 
+    // 1. Up to 3 dominant surface colors by area
     for &(w, rgb, lab) in &cluster_results {
-        if chosen.len() >= k {
+        if chosen.len() >= dominant_cap {
             break;
         }
         if w < min_share && !chosen.is_empty() {
             continue;
         }
-        if chosen.iter().all(|&(_, clab)| oklab_dist_sq(lab, clab) >= dedup_d2) {
+        if chosen
+            .iter()
+            .all(|&(_, clab)| oklab_dist_sq(lab, clab) >= dedup_d2)
+        {
             chosen.push((rgb, lab));
         }
     }
 
-    // Backfill only meaningful shading gradients (>= min_share), never tiny noise specks
+    // 2. Up to 2 saturated accent colors extracted directly from histogram bins
+    if chosen.len() < k && accent_slots > 0 {
+        let mut accent_bins: Vec<(f32, f32, &ColorBin)> = bins
+            .iter()
+            .filter_map(|b| {
+                let l = b.lab[0];
+                let chroma = (b.lab[1] * b.lab[1] + b.lab[2] * b.lab[2]).sqrt();
+                if chroma >= 0.08 && (0.22..=0.92).contains(&l) {
+                    Some((b.weight * chroma, chroma, b))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        accent_bins.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let group_d2 = 0.06f32 * 0.06f32;
+        struct AccentGroup {
+            weight: f32,
+            rgb_sum: [f32; 3],
+            seed_lab: [f32; 3],
+        }
+        let mut groups: Vec<AccentGroup> = Vec::new();
+        for (_, _, b) in accent_bins {
+            if let Some(g) = groups
+                .iter_mut()
+                .find(|g| oklab_dist_sq(b.lab, g.seed_lab) <= group_d2)
+            {
+                g.weight += b.weight;
+                g.rgb_sum[0] += b.rgb[0] * b.weight;
+                g.rgb_sum[1] += b.rgb[1] * b.weight;
+                g.rgb_sum[2] += b.rgb[2] * b.weight;
+            } else {
+                groups.push(AccentGroup {
+                    weight: b.weight,
+                    rgb_sum: [b.rgb[0] * b.weight, b.rgb[1] * b.weight, b.rgb[2] * b.weight],
+                    seed_lab: b.lab,
+                });
+            }
+        }
+
+        let min_accent_share = total_f * 0.0025;
+        let mut scored_accents: Vec<(f32, [f32; 3], [f32; 3])> = groups
+            .into_iter()
+            .filter(|g| g.weight >= min_accent_share)
+            .map(|g| {
+                let avg_rgb = [
+                    g.rgb_sum[0] / g.weight,
+                    g.rgb_sum[1] / g.weight,
+                    g.rgb_sum[2] / g.weight,
+                ];
+                let avg_lab = rgb_to_oklab(avg_rgb);
+                let chroma = (avg_lab[1] * avg_lab[1] + avg_lab[2] * avg_lab[2]).sqrt();
+                let share = g.weight / total_f;
+                let score = chroma * share.sqrt();
+                (score, avg_rgb, avg_lab)
+            })
+            .collect();
+        scored_accents.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut added_accents = 0usize;
+        for &(_, rgb, lab) in &scored_accents {
+            if added_accents >= accent_slots || chosen.len() >= k {
+                break;
+            }
+            if chosen
+                .iter()
+                .all(|&(_, clab)| oklab_dist_sq(lab, clab) >= group_d2)
+            {
+                chosen.push((rgb, lab));
+                added_accents += 1;
+            }
+        }
+    }
+
+    // 3. Fill remaining slots with next dominant clusters if fewer than 2 accents exist
     if chosen.len() < k {
         for &(w, rgb, lab) in &cluster_results {
             if chosen.len() >= k {
@@ -291,7 +370,27 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
             if w < min_share {
                 continue;
             }
-            if chosen.iter().all(|&(_, clab)| oklab_dist_sq(lab, clab) >= 0.0004) {
+            if chosen
+                .iter()
+                .all(|&(_, clab)| oklab_dist_sq(lab, clab) >= dedup_d2)
+            {
+                chosen.push((rgb, lab));
+            }
+        }
+    }
+
+    if chosen.len() < k {
+        for &(w, rgb, lab) in &cluster_results {
+            if chosen.len() >= k {
+                break;
+            }
+            if w < min_share {
+                continue;
+            }
+            if chosen
+                .iter()
+                .all(|&(_, clab)| oklab_dist_sq(lab, clab) >= 0.0004)
+            {
                 chosen.push((rgb, lab));
             }
         }
@@ -310,23 +409,38 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
         .collect()
 }
 
+fn write_thumbnail_640(img: &DynamicImage, thumb_path: &Path) -> Result<()> {
+    if !thumb_path.exists() {
+        let resized = img.thumbnail(640, 640);
+        let rgb = composite_on_dark(&resized);
+        let mut out_file = File::create(thumb_path)?;
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_file, 88);
+        encoder.encode_image(&rgb)?;
+    }
+    Ok(())
+}
+
+pub fn regenerate_media_extras(path: &Path, thumb_dir: &Path) -> Result<(Vec<String>, PathBuf)> {
+    let (sha256, _) = compute_sha256(path)?;
+    std::fs::create_dir_all(thumb_dir)?;
+    let thumb_path = thumb_dir.join(format!("{}_640.jpg", &sha256[..24]));
+    let img = image::open(path)
+        .with_context(|| format!("Failed to decode image: {}", path.display()))?;
+    let dominant_colors = extract_dominant_colors(&img, 5);
+    write_thumbnail_640(&img, &thumb_path)?;
+    Ok((dominant_colors, thumb_path))
+}
+
 pub fn inspect_and_prepare_media(path: &Path, thumb_dir: &Path) -> Result<MediaMetadata> {
     let (sha256, file_size) = compute_sha256(path)?;
     std::fs::create_dir_all(thumb_dir)?;
 
-    let thumb_path = thumb_dir.join(format!("{}.jpg", &sha256[..24]));
+    let thumb_path = thumb_dir.join(format!("{}_640.jpg", &sha256[..24]));
     let img = image::open(path)
-        .with_context(|| format!("Bild konnte nicht dekodiert werden: {}", path.display()))?;
+        .with_context(|| format!("Failed to decode image: {}", path.display()))?;
     let (width, height) = img.dimensions();
     let dominant_colors = extract_dominant_colors(&img, 5);
-
-    if !thumb_path.exists() {
-        let resized = img.thumbnail(420, 420);
-        let rgb = composite_on_dark(&resized);
-        let mut out_file = File::create(&thumb_path)?;
-        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_file, 86);
-        encoder.encode_image(&rgb)?;
-    }
+    write_thumbnail_640(&img, &thumb_path)?;
 
     Ok(MediaMetadata {
         sha256,
@@ -368,5 +482,33 @@ mod tests {
         assert_eq!(colors[0], "#d6ab88");
         assert_eq!(colors[1], "#2c354d");
         assert_eq!(colors[2], "#7d2922");
+    }
+
+    #[test]
+    fn test_dark_image_with_red_accent_keeps_red() {
+        let mut img = RgbaImage::new(100, 100);
+        for y in 0..100 {
+            for x in 0..100 {
+                if y < 60 {
+                    img.put_pixel(x, y, Rgba([0x1a, 0x1a, 0x1d, 255]));
+                } else {
+                    img.put_pixel(x, y, Rgba([0x2b, 0x2b, 0x30, 255]));
+                }
+            }
+        }
+        // Small 6x6 red accent (0.36% of image)
+        for y in 20..26 {
+            for x in 40..46 {
+                img.put_pixel(x, y, Rgba([0xc0, 0x39, 0x2b, 255]));
+            }
+        }
+
+        let colors = extract_dominant_colors(&DynamicImage::ImageRgba8(img), 5);
+        let has_red = colors.iter().any(|hex| {
+            let r = u8::from_str_radix(&hex[1..3], 16).unwrap_or(0);
+            let g = u8::from_str_radix(&hex[3..5], 16).unwrap_or(0);
+            r > 150 && r > g.saturating_add(60)
+        });
+        assert!(has_red, "Expected red accent in palette, got: {colors:?}");
     }
 }

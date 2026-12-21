@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./lib/tauri";
+import { useI18n } from "./i18n";
 import type {
   DownloadProgressEvent,
   FolderRecord,
@@ -12,6 +13,7 @@ import type {
   RenameOptions,
   SmartView,
   TagCount,
+  TagThresholds,
   WorkerProgressPayload,
 } from "./types/models";
 import { TopSearchBar } from "./components/TopSearchBar";
@@ -19,15 +21,19 @@ import { SidebarLeft } from "./components/SidebarLeft";
 import { ImageGrid } from "./components/ImageGrid";
 import { ImageCanvas } from "./components/ImageCanvas";
 import { InspectorRight } from "./components/InspectorRight";
+import { SelectionBar } from "./components/SelectionBar";
 import { BatchRenameModal } from "./components/BatchRenameModal";
-import { ModelManagerModal } from "./components/ModelManagerModal";
+import { SettingsModal, type SettingsTab } from "./components/SettingsModal";
 
 export const App: React.FC = () => {
+  const { t } = useI18n();
+
   // Library & Filter state
   const [folders, setFolders] = useState<FolderRecord[]>([]);
   const [smartViews, setSmartViews] = useState<SmartView[]>([]);
   const [topTags, setTopTags] = useState<TagCount[]>([]);
   const [images, setImages] = useState<ImageSummary[]>([]);
+  const [missingEmbeddings, setMissingEmbeddings] = useState<number>(0);
 
   const [query, setQuery] = useState("");
   const [semantic, setSemantic] = useState(false);
@@ -43,7 +49,7 @@ export const App: React.FC = () => {
   // Display preferences
   const [blurNsfw, setBlurNsfw] = useState(false);
   const [hideNsfw, setHideNsfw] = useState(false);
-  const [thumbSize, setThumbSize] = useState(190);
+  const [thumbSize, setThumbSize] = useState(210);
   const [viewMode, setViewMode] = useState<"grid" | "canvas">("grid");
 
   // Selection & Detail Inspector
@@ -51,7 +57,7 @@ export const App: React.FC = () => {
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [activeDetail, setActiveDetail] = useState<ImageDetail | null>(null);
 
-  // Worker & AI Models
+  // Worker & Settings / AI Models
   const [queueStats, setQueueStats] = useState<QueueStats>({
     untagged: 0,
     pending: 0,
@@ -61,7 +67,14 @@ export const App: React.FC = () => {
   });
   const [modelsOverview, setModelsOverview] =
     useState<ModelsOverviewDto | null>(null);
-  const [showModelModal, setShowModelModal] = useState(false);
+  const [thresholds, setThresholds] = useState<TagThresholds>({
+    generalActive: 0.5,
+    generalUncertain: 0.25,
+    characterActive: 0.75,
+    characterUncertain: 0.5,
+  });
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [downloadingModelId, setDownloadingModelId] = useState<string | null>(
     null
   );
@@ -77,33 +90,37 @@ export const App: React.FC = () => {
     keepExistingNumericId: true,
     includeSuggestions: true,
     excludeMetaTags: true,
+    ignoreCharacterTags: false,
   });
 
   // Toast feedback
   const [toast, setToast] = useState<string | null>(null);
+  const lastSemanticErrorRef = useRef<string | null>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3200);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setToast(null), 3400);
+    return () => clearTimeout(timer);
   }, [toast]);
 
   const refreshSidebarMeta = useCallback(async () => {
-    const [f, sv, tags, qs, mo] = await Promise.all([
+    const [f, sv, tags, qs, mo, thr] = await Promise.all([
       api.listFolders(),
       api.getSmartViews(),
       api.autocompleteTags(undefined, 80),
       api.getQueueStats(),
       api.getModelsOverview(),
+      api.getTagThresholds(),
     ]);
     setFolders(f);
     setSmartViews(sv);
     setTopTags(tags);
     setQueueStats(qs);
     setModelsOverview(mo);
+    setThresholds(thr);
   }, []);
 
   const runSearch = useCallback(async () => {
@@ -118,7 +135,17 @@ export const App: React.FC = () => {
       requiredTags,
       limit: 600,
     });
-    setImages(res);
+    setImages(res.images);
+    setMissingEmbeddings(res.missingEmbeddings);
+
+    if (res.semanticError) {
+      if (lastSemanticErrorRef.current !== res.semanticError) {
+        lastSemanticErrorRef.current = res.semanticError;
+        showToast(res.semanticError);
+      }
+    } else {
+      lastSemanticErrorRef.current = null;
+    }
   }, [
     query,
     semantic,
@@ -128,6 +155,7 @@ export const App: React.FC = () => {
     hasOcrFilter,
     tagStatusFilter,
     requiredTags,
+    showToast,
   ]);
 
   // Initial load
@@ -139,7 +167,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const timer = setTimeout(() => {
       runSearch();
-    }, 140);
+    }, 150);
     return () => clearTimeout(timer);
   }, [runSearch]);
 
@@ -187,18 +215,16 @@ export const App: React.FC = () => {
     const picked = await open({
       directory: true,
       multiple: false,
-      title: "Bildordner für TagAll auswählen (In-Place)",
+      title: t("sidebar.addFolder"),
     });
     if (typeof picked !== "string" || !picked.trim()) return;
     try {
       const res = await api.addFolder(picked, false, false);
       await refreshSidebarMeta();
       await runSearch();
-      showToast(
-        `Ordner verknüpft (${res.scan.added} Bilder indexiert – Auto-Tagging ist aus)`
-      );
+      showToast(t("toast.folderAdded", { count: res.scan.added }));
     } catch (err) {
-      showToast(`Fehler: ${String(err)}`);
+      showToast(t("toast.error", { error: String(err) }));
     }
   };
 
@@ -231,6 +257,15 @@ export const App: React.FC = () => {
     return images.map((i) => i.id);
   }, [selectedIds, images]);
 
+  const selectedTotalBytes = useMemo(() => {
+    if (selectedIds.size === 0) return 0;
+    let sum = 0;
+    for (const img of images) {
+      if (selectedIds.has(img.id)) sum += img.fileSize;
+    }
+    return sum;
+  }, [images, selectedIds]);
+
   const installedModelsCount = useMemo(
     () =>
       modelsOverview
@@ -238,6 +273,36 @@ export const App: React.FC = () => {
         : 0,
     [modelsOverview]
   );
+
+  const locationTitle = useMemo(() => {
+    if (activeFolderId !== null) {
+      const f = folders.find((item) => item.id === activeFolderId);
+      if (f) {
+        return f.path.split(/[\\/]/).filter(Boolean).pop() || f.path;
+      }
+    }
+    if (activeSmartViewId !== null) {
+      const sv = smartViews.find((item) => item.id === activeSmartViewId);
+      if (sv) {
+        if (sv.sortOrder < 10) {
+          if (sv.icon === "clock") return t("views.untagged");
+          if (sv.icon === "file-text") return t("views.ocr");
+          if (sv.icon === "flame") return t("views.nsfw");
+        }
+        return sv.name;
+      }
+    }
+    return t("sidebar.allImages");
+  }, [activeFolderId, activeSmartViewId, folders, smartViews, t]);
+
+  const hasActiveSearch =
+    query.trim().length > 0 ||
+    requiredTags.length > 0 ||
+    activeFolderId !== null ||
+    activeSmartViewId !== null ||
+    ratingFilter !== null ||
+    hasOcrFilter !== null ||
+    tagStatusFilter !== null;
 
   const handleSelectSmartView = (sv: SmartView) => {
     try {
@@ -249,9 +314,11 @@ export const App: React.FC = () => {
       setRatingFilter(parsed.rating ?? null);
       setHasOcrFilter(parsed.hasOcr ?? null);
       setTagStatusFilter(parsed.tagStatus ?? null);
-      setRequiredTags(Array.isArray(parsed.requiredTags) ? parsed.requiredTags : []);
+      setRequiredTags(
+        Array.isArray(parsed.requiredTags) ? parsed.requiredTags : []
+      );
     } catch {
-      showToast("Smart View konnte nicht geladen werden");
+      showToast(t("toast.smartViewError"));
     }
   };
 
@@ -277,7 +344,20 @@ export const App: React.FC = () => {
     });
     const updated = await api.saveSmartView(name, payload);
     setSmartViews(updated);
-    showToast(`Smart View "${name}" gespeichert`);
+    showToast(t("toast.smartViewSaved", { name }));
+  };
+
+  const handleTagIds = async (ids: number[]) => {
+    if (installedModelsCount === 0) {
+      setSettingsTab("models");
+      setShowSettings(true);
+      showToast(t("toast.noModels"));
+      return;
+    }
+    if (ids.length === 0) return;
+    const cnt = await api.requeueImages(ids);
+    showToast(t("toast.queuedMany", { count: cnt }));
+    api.getQueueStats().then(setQueueStats);
   };
 
   const handleDownloadModel = async (modelId: string) => {
@@ -286,9 +366,9 @@ export const App: React.FC = () => {
     try {
       const updated = await api.downloadAiModel(modelId);
       setModelsOverview(updated);
-      showToast("KI-Modell erfolgreich installiert!");
+      showToast(t("settings.modelsDownloaded"));
     } catch (err) {
-      showToast(`Download-Fehler: ${String(err)}`);
+      showToast(t("settings.modelsDownloadError", { error: String(err) }));
     } finally {
       setDownloadingModelId(null);
       setDownloadProgress(null);
@@ -296,7 +376,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen flex bg-[#111214] text-[#e6e7eb] overflow-hidden">
+    <div className="h-screen w-screen flex bg-[#111113] text-[#e6e7eb] overflow-hidden">
       {/* Left Navigation & Folders Rail */}
       <SidebarLeft
         folders={folders}
@@ -314,7 +394,7 @@ export const App: React.FC = () => {
           await refreshSidebarMeta();
           await runSearch();
           showToast(
-            `Scan abgeschlossen (+${s.added} neu, ${s.removed} entfernt)`
+            t("toast.folderRescanned", { added: s.added, removed: s.removed })
           );
         }}
         onRemoveFolder={async (fid) => {
@@ -345,51 +425,41 @@ export const App: React.FC = () => {
         requiredTags={requiredTags}
         onToggleTagFilter={(tag) => {
           setRequiredTags((prev) =>
-            prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
+            prev.includes(tag) ? prev.filter((tg) => tg !== tag) : [...prev, tag]
           );
         }}
         queueStats={queueStats}
         activeProvider={modelsOverview?.activeProvider || "DirectML"}
         onQueueUntagged={async () => {
           if (installedModelsCount === 0) {
-            setShowModelModal(true);
-            showToast("Bitte zuerst mindestens ein KI-Modell herunterladen");
+            setSettingsTab("models");
+            setShowSettings(true);
+            showToast(t("toast.noModels"));
             return;
           }
           const cnt = await api.queueAllUntagged();
-          showToast(`${cnt} Bilder zur Analyse eingereiht`);
+          showToast(t("toast.queuedMany", { count: cnt }));
           api.getQueueStats().then(setQueueStats);
         }}
         onCancelQueue={async () => {
           const stopped = await api.cancelTaggingQueue();
-          showToast(`Warteschlange gestoppt (${stopped} ausstehende abgebrochen)`);
+          showToast(t("toast.queueStopped", { count: stopped }));
           api.getQueueStats().then(setQueueStats);
           runSearch();
         }}
       />
 
-      {/* Center Column: Top Search Bar + Gallery Grid OR Refern Detail Canvas */}
-      <div className="flex-1 flex flex-col min-w-0 h-full">
+      {/* Center Column: Top Bar + Masonry Gallery OR Detail Canvas + Floating Selection Bar */}
+      <div className="relative flex-1 flex flex-col min-w-0 h-full">
         <TopSearchBar
+          locationTitle={locationTitle}
           query={query}
           onQueryChange={setQuery}
           semantic={semantic}
-          onSemanticChange={(val) => {
-            if (
-              val &&
-              modelsOverview &&
-              !modelsOverview.models.find((m) => m.id === "siglip2_base")
-                ?.installed
-            ) {
-              showToast(
-                "Hinweis: Für Bedeutungssuche bitte SigLIP 2 Base im Modell-Manager installieren"
-              );
-            }
-            setSemantic(val);
-          }}
+          onSemanticChange={setSemantic}
           requiredTags={requiredTags}
           onRemoveRequiredTag={(tag) =>
-            setRequiredTags((prev) => prev.filter((t) => t !== tag))
+            setRequiredTags((prev) => prev.filter((tg) => tg !== tag))
           }
           onAddRequiredTag={(tag) =>
             setRequiredTags((prev) =>
@@ -402,26 +472,15 @@ export const App: React.FC = () => {
           onHideNsfwChange={setHideNsfw}
           thumbSize={thumbSize}
           onThumbSizeChange={setThumbSize}
-          selectedCount={selectedIds.size}
           totalResults={images.length}
-          installedModelsCount={installedModelsCount}
-          onTagTargetImages={async () => {
-            if (installedModelsCount === 0) {
-              setShowModelModal(true);
-              showToast("Bitte zuerst mindestens ein KI-Modell herunterladen");
-              return;
-            }
-            const ids =
-              selectedIds.size > 0
-                ? Array.from(selectedIds)
-                : images.map((i) => i.id);
-            if (ids.length === 0) return;
-            const cnt = await api.requeueImages(ids);
-            showToast(`${cnt} Bilder zur KI-Analyse eingereiht`);
-            api.getQueueStats().then(setQueueStats);
+          missingModels={installedModelsCount === 0}
+          missingEmbeddings={missingEmbeddings}
+          onTagView={() => handleTagIds(images.map((i) => i.id))}
+          onRenameView={() => setShowRenameModal(true)}
+          onOpenSettings={() => {
+            setSettingsTab(installedModelsCount === 0 ? "models" : "general");
+            setShowSettings(true);
           }}
-          onOpenBatchRename={() => setShowRenameModal(true)}
-          onOpenModelManager={() => setShowModelModal(true)}
           onSaveSmartView={handleSaveSmartView}
         />
 
@@ -442,16 +501,44 @@ export const App: React.FC = () => {
             onToast={showToast}
           />
         ) : (
-          <ImageGrid
-            images={images}
-            activeImageId={activeImageId}
-            selectedIds={selectedIds}
-            thumbSize={thumbSize}
-            blurNsfw={blurNsfw}
-            onSelectImage={handleSelectImage}
-            onOpenCanvas={handleOpenCanvas}
-            onAddFolder={handleAddFolder}
-          />
+          <>
+            <ImageGrid
+              images={images}
+              hasFolders={folders.length > 0}
+              hasActiveSearch={hasActiveSearch}
+              activeImageId={activeImageId}
+              selectedIds={selectedIds}
+              thumbSize={thumbSize}
+              blurNsfw={blurNsfw}
+              onSelectImage={handleSelectImage}
+              onOpenCanvas={handleOpenCanvas}
+              onAddFolder={handleAddFolder}
+              onClearSearch={() => {
+                setQuery("");
+                setRequiredTags([]);
+              }}
+            />
+
+            <SelectionBar
+              selectedCount={selectedIds.size}
+              totalBytes={selectedTotalBytes}
+              onTagSelected={() => handleTagIds(Array.from(selectedIds))}
+              onRenameSelected={() => setShowRenameModal(true)}
+              onClearOcrSelected={async () => {
+                const ids = Array.from(selectedIds);
+                const cleared = await api.clearBatchOcr(ids);
+                showToast(t("toast.ocrBatchCleared", { count: cleared }));
+                runSearch();
+                if (activeImageId && selectedIds.has(activeImageId)) {
+                  api.getImageDetails(activeImageId).then(setActiveDetail);
+                }
+              }}
+              onSelectAll={() =>
+                setSelectedIds(new Set(images.map((i) => i.id)))
+              }
+              onDeselectAll={() => setSelectedIds(new Set())}
+            />
+          </>
         )}
       </div>
 
@@ -486,7 +573,7 @@ export const App: React.FC = () => {
         onClose={() => setShowRenameModal(false)}
         onRenamed={(batchId, count) => {
           setLastBatchId(batchId);
-          showToast(`${count} Dateien erfolgreich umbenannt`);
+          showToast(t("toast.renamedMany", { count }));
           runSearch();
           if (activeImageId) {
             api.getImageDetails(activeImageId).then(setActiveDetail);
@@ -494,7 +581,7 @@ export const App: React.FC = () => {
         }}
         onBatchUndone={(restored) => {
           setLastBatchId(null);
-          showToast(`${restored} Dateinamen wiederhergestellt`);
+          showToast(t("toast.batchUndone", { count: restored }));
           runSearch();
           if (activeImageId) {
             api.getImageDetails(activeImageId).then(setActiveDetail);
@@ -502,28 +589,46 @@ export const App: React.FC = () => {
         }}
       />
 
-      {/* ONNX Model Manager Modal */}
-      <ModelManagerModal
-        open={showModelModal}
+      {/* Unified Settings Modal (General / AI Models / Tagging / Library) */}
+      <SettingsModal
+        open={showSettings}
+        initialTab={settingsTab}
         overview={modelsOverview}
         downloadingId={downloadingModelId}
         progress={downloadProgress}
-        onClose={() => setShowModelModal(false)}
+        thresholds={thresholds}
+        onThresholdsChanged={(saved) => {
+          setThresholds(saved);
+          runSearch();
+          api.autocompleteTags(undefined, 80).then(setTopTags);
+          if (activeImageId) {
+            api.getImageDetails(activeImageId).then(setActiveDetail);
+          }
+        }}
+        onClose={() => setShowSettings(false)}
         onDownloadModel={handleDownloadModel}
         onChangeModelsDir={async (newPath) => {
           const updated = await api.setCustomModelsDir(newPath);
           setModelsOverview(updated);
-          showToast("Modellverzeichnis aktualisiert");
+          showToast(t("settings.modelsDirUpdated"));
         }}
         onUnloadVram={async () => {
           await api.unloadVramModels();
-          showToast("ONNX-Sessions aus dem GPU-VRAM entladen");
+          showToast(t("settings.modelsVramFreed"));
         }}
+        onMediaExtrasRecomputed={(count) => {
+          showToast(t("settings.recomputeDone", { count }));
+          runSearch();
+          if (activeImageId) {
+            api.getImageDetails(activeImageId).then(setActiveDetail);
+          }
+        }}
+        onToast={showToast}
       />
 
       {/* Floating Toast Notification */}
       {toast && (
-        <div className="fixed bottom-5 right-90 z-50 px-3.5 py-2 rounded-lg bg-[#222530] border border-indigo-500/40 text-xs text-zinc-100 shadow-2xl">
+        <div className="fixed bottom-5 right-[348px] z-50 px-3.5 py-2 rounded-lg bg-[#222228] border border-white/[0.1] text-xs text-zinc-100 shadow-2xl">
           {toast}
         </div>
       )}

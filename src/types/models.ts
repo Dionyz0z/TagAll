@@ -42,7 +42,13 @@ export interface TagEntry {
   id: number;
   name: string;
   category: string;
-  status: "confirmed" | "searchable_suggestion" | "uncertain_idea" | string;
+  status:
+    | "confirmed"
+    | "searchable_suggestion"
+    | "uncertain_idea"
+    | "hidden"
+    | "dismissed"
+    | string;
   source: string;
   confidence: number;
 }
@@ -117,6 +123,20 @@ export interface SearchParams {
   limit?: number;
 }
 
+export interface SearchResponse {
+  images: ImageSummary[];
+  semanticActive: boolean;
+  semanticError?: string | null;
+  missingEmbeddings: number;
+}
+
+export interface TagThresholds {
+  generalActive: number;
+  generalUncertain: number;
+  characterActive: number;
+  characterUncertain: number;
+}
+
 export interface QueueStats {
   untagged: number;
   pending: number;
@@ -137,6 +157,7 @@ export interface RenameOptions {
   keepExistingNumericId: boolean;
   includeSuggestions: boolean;
   excludeMetaTags: boolean;
+  ignoreCharacterTags: boolean;
 }
 
 export interface RenamePreviewItem {

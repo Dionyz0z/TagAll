@@ -48,6 +48,8 @@ pub struct RenameOptions {
     pub keep_existing_numeric_id: bool,
     pub include_suggestions: bool,
     pub exclude_meta_tags: bool,
+    #[serde(default)]
+    pub ignore_character_tags: bool,
 }
 
 impl Default for RenameOptions {
@@ -58,6 +60,7 @@ impl Default for RenameOptions {
             keep_existing_numeric_id: true,
             include_suggestions: true,
             exclude_meta_tags: true,
+            ignore_character_tags: false,
         }
     }
 }
@@ -121,6 +124,39 @@ pub fn extract_leading_numeric_id(stem: &str) -> Option<String> {
     None
 }
 
+fn is_token_subsequence(needle: &[&str], haystack: &[&str]) -> bool {
+    if needle.is_empty() || needle.len() >= haystack.len() {
+        return false;
+    }
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn filter_redundant_subtags<'a>(sorted: Vec<&'a CandidateTag>) -> Vec<&'a CandidateTag> {
+    let token_lists: Vec<String> = sorted
+        .iter()
+        .map(|t| sanitize_filename_token(&t.name))
+        .collect();
+    let split_tokens: Vec<Vec<&str>> = token_lists
+        .iter()
+        .map(|s| s.split('_').filter(|p| !p.is_empty()).collect())
+        .collect();
+
+    sorted
+        .into_iter()
+        .enumerate()
+        .filter(|(i, tag)| {
+            if COUNT_PRIORITY_TAGS.contains(&tag.name.as_str()) {
+                return true;
+            }
+            let needle = &split_tokens[*i];
+            !split_tokens.iter().enumerate().any(|(j, haystack)| {
+                i != &j && is_token_subsequence(needle, haystack)
+            })
+        })
+        .map(|(_, tag)| tag)
+        .collect()
+}
+
 pub fn build_booru_filename(
     image_id: i64,
     current_file_path: &Path,
@@ -154,6 +190,9 @@ pub fn build_booru_filename(
         .iter()
         .filter(|t| {
             if !opts.include_suggestions && !t.confirmed {
+                return false;
+            }
+            if opts.ignore_character_tags && t.category == "character" {
                 return false;
             }
             if opts.exclude_meta_tags
@@ -197,6 +236,9 @@ pub fn build_booru_filename(
         }
         a.name.cmp(&b.name)
     });
+
+    // Drop redundant sub-tags (e.g. `teeth` when `sharp_teeth` is present) before capping at max_tags
+    let filtered = filter_redundant_subtags(filtered);
 
     // Deduplicate sanitized tokens and sort the descriptive tail alphabetically if scores are close
     // while keeping count + character tags anchored at the front
@@ -331,7 +373,7 @@ pub fn preview_rename(
         let old_path = PathBuf::from(&old_path_str);
         let parent = old_path
             .parent()
-            .ok_or_else(|| anyhow!("Kein Elternverzeichnis für {}", old_path_str))?;
+            .ok_or_else(|| anyhow!("No parent directory for {}", old_path_str))?;
 
         let candidates = load_candidates_for_image(conn, image_id)?;
         let desired_name = build_booru_filename(image_id, &old_path, &candidates, opts);
@@ -381,7 +423,7 @@ pub fn execute_batch_rename(
 
         std::fs::rename(old_p, new_p).with_context(|| {
             format!(
-                "Konnte Datei nicht umbenennen: {} -> {}",
+                "Failed to rename file: {} -> {}",
                 item.old_path, item.new_path
             )
         })?;
@@ -465,11 +507,11 @@ pub fn undo_last_rename_for_image(conn: &Connection, image_id: i64) -> Result<Op
     let cur = Path::new(&new_path);
     let target = Path::new(&old_path);
     if !cur.exists() {
-        return Err(anyhow!("Aktuelle Datei existiert nicht mehr: {}", new_path));
+        return Err(anyhow!("Current file no longer exists: {}", new_path));
     }
     if target.exists() {
         return Err(anyhow!(
-            "Zieldatei existiert bereits am alten Pfad: {}",
+            "Target file already exists at the old path: {}",
             old_path
         ));
     }
@@ -591,5 +633,55 @@ mod tests {
         assert!(p2.exists());
 
         Ok(())
+    }
+
+    #[test]
+    fn test_redundant_subtag_filter_and_ignore_characters() {
+        let tags = vec![
+            CandidateTag {
+                name: "1girl".into(),
+                category: "general".into(),
+                confirmed: true,
+                confidence: 0.99,
+            },
+            CandidateTag {
+                name: "sharp_teeth".into(),
+                category: "general".into(),
+                confirmed: false,
+                confidence: 0.85,
+            },
+            CandidateTag {
+                name: "teeth".into(),
+                category: "general".into(),
+                confirmed: false,
+                confidence: 0.90,
+            },
+            CandidateTag {
+                name: "hatsune_miku".into(),
+                category: "character".into(),
+                confirmed: false,
+                confidence: 0.82,
+            },
+        ];
+
+        let with_char = build_booru_filename(
+            42,
+            Path::new("C:\\Pics\\img.png"),
+            &tags,
+            &RenameOptions::default(),
+        );
+        assert_eq!(with_char, "42_1girl_hatsune_miku_sharp_teeth.png");
+
+        let no_char_opts = RenameOptions {
+            ignore_character_tags: true,
+            ..RenameOptions::default()
+        };
+        let without_char = build_booru_filename(
+            42,
+            Path::new("C:\\Pics\\img.png"),
+            &tags,
+            &no_char_opts,
+        );
+        assert_eq!(without_char, "42_1girl_sharp_teeth.png");
     }
 }

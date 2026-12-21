@@ -52,7 +52,7 @@ fn load_ocr_dictionary(model_dir: &Path) -> Result<Vec<String>> {
     let txt_path = model_dir.join("dict.txt");
     if txt_path.is_file() {
         let content = std::fs::read_to_string(&txt_path)
-            .with_context(|| format!("Konnte OCR dict.txt nicht lesen: {}", txt_path.display()))?;
+            .with_context(|| format!("Failed to read OCR dict.txt: {}", txt_path.display()))?;
         let mut chars: Vec<String> = content.lines().map(|l| l.to_string()).collect();
         chars.push(" ".to_string());
         if chars.len() > 1 {
@@ -61,7 +61,7 @@ fn load_ocr_dictionary(model_dir: &Path) -> Result<Vec<String>> {
     }
 
     Err(anyhow!(
-        "Kein gültiges OCR-Zeichenwörterbuch (rec.yml oder dict.txt) in {} gefunden",
+        "No valid OCR character dictionary (rec.yml or dict.txt) found in {}",
         model_dir.display()
     ))
 }

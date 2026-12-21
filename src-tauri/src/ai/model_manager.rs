@@ -34,7 +34,7 @@ impl ModelId {
             "caformer_b36" => Ok(ModelId::CaformerB36),
             "siglip2_base" => Ok(ModelId::Siglip2Base),
             "pp_ocrv6s" => Ok(ModelId::PpOcrV6s),
-            _ => Err(anyhow!("Unbekannte Modell-ID: {s}")),
+            _ => Err(anyhow!("Unknown model ID: {s}")),
         }
     }
 
@@ -45,21 +45,21 @@ impl ModelId {
     pub fn display_name(&self) -> &'static str {
         match self {
             ModelId::CaformerB36 => "CAFormer B36 (Art & Anime/NSFW Tagger)",
-            ModelId::Siglip2Base => "SigLIP 2 Base 384px (Bedeutungssuche & Meme-Tags)",
-            ModelId::PpOcrV6s => "PP-OCRv6s / Latin (Texterkennung & Memes inkl. Umlaute)",
+            ModelId::Siglip2Base => "SigLIP 2 Base 384px (Semantic Search & Meme Tags)",
+            ModelId::PpOcrV6s => "PP-OCRv6s / Latin (Text Recognition & Memes)",
         }
     }
 
     pub fn description(&self) -> &'static str {
         match self {
             ModelId::CaformerB36 => {
-                "12.476 Danbooru-v4-Tags im snake_case-Stil (Charaktere, Kleidung, Merkmale, NSFW-Rating)."
+                "12,476 Danbooru v4 tags in snake_case (characters, outfits, traits, NSFW rating)."
             }
             ModelId::Siglip2Base => {
-                "Multilinguale 768-D Vektorsuche (Deutsch & Englisch) + Zero-Shot-Tags für Memes, Screenshots und Fotos."
+                "Multilingual 768-D vector search (English & German) + zero-shot tags for memes, screenshots, and photos."
             }
             ModelId::PpOcrV6s => {
-                "Liest Text in Memes, Comics, Sprechblasen und UI-Screenshots inkl. deutscher Umlaute (ä, ö, ü, ß)."
+                "Reads text inside memes, comics, speech bubbles, and UI screenshots across 50 languages."
             }
         }
     }
@@ -150,7 +150,7 @@ async fn list_hf_repo_files(client: &reqwest::Client, repo: &str, subpath: Optio
         .send()
         .await?;
     if !resp.status().is_success() {
-        return Err(anyhow!("HF API Status {} für {}", resp.status(), url));
+        return Err(anyhow!("HF API status {} for {}", resp.status(), url));
     }
     let entries: Vec<HfTreeEntry> = resp.json().await?;
     Ok(entries
@@ -186,11 +186,11 @@ where
         .header("User-Agent", "TagAll-Desktop/0.1")
         .send()
         .await
-        .with_context(|| format!("Download fehlgeschlagen: {url}"))?;
+        .with_context(|| format!("Download failed: {url}"))?;
 
     if !resp.status().is_success() {
         return Err(anyhow!(
-            "HTTP {} beim Laden von {url}",
+            "HTTP {} while downloading {url}",
             resp.status()
         ));
     }

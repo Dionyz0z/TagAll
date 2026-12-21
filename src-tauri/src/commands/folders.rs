@@ -30,7 +30,7 @@ pub async fn add_watched_folder(
 ) -> Result<AddFolderResponse, String> {
     let folder_path = PathBuf::from(&path);
     if !folder_path.is_dir() {
-        return Err(format!("Ordner existiert nicht: {path}"));
+        return Err(format!("Folder does not exist: {path}"));
     }
 
     let auto_tag = auto_tag.unwrap_or(false);
@@ -85,7 +85,7 @@ pub async fn add_watched_folder(
             .map_err(|e| e.to_string())?
             .into_iter()
             .find(|f| f.id == folder_id)
-            .ok_or_else(|| "Ordner nach Anlage nicht gefunden".to_string())?
+            .ok_or_else(|| "Folder not found after creation".to_string())?
     };
 
     Ok(AddFolderResponse { folder, scan })

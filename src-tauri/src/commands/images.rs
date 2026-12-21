@@ -1,6 +1,8 @@
 use crate::db::{get_image_detail, get_queue_stats, sync_image_fts, ImageDetail, QueueStats};
+use crate::indexer::media::regenerate_media_extras;
 use crate::state::SharedState;
 use rusqlite::params;
+use std::path::Path;
 use std::sync::Arc;
 use tauri::State;
 
@@ -208,4 +210,64 @@ pub fn clear_auto_tags(
 pub fn get_tagging_queue_stats(state: State<'_, Arc<SharedState>>) -> Result<QueueStats, String> {
     let conn = state.db.lock();
     get_queue_stats(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn recompute_media_extras(
+    state: State<'_, Arc<SharedState>>,
+    image_ids: Option<Vec<i64>>,
+) -> Result<usize, String> {
+    let state_clone = Arc::clone(&state);
+    tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let targets: Vec<(i64, String)> = {
+            let conn = state_clone.db.lock();
+            match image_ids {
+                Some(ids) if !ids.is_empty() => {
+                    let mut list = Vec::with_capacity(ids.len());
+                    for id in ids {
+                        if let Ok(path) = conn.query_row(
+                            "SELECT file_path FROM images WHERE id = ?1",
+                            params![id],
+                            |r| r.get::<_, String>(0),
+                        ) {
+                            list.push((id, path));
+                        }
+                    }
+                    list
+                }
+                Some(_) => Vec::new(),
+                None => {
+                    let mut stmt = conn
+                        .prepare("SELECT id, file_path FROM images")
+                        .map_err(|e| e.to_string())?;
+                    let rows = stmt
+                        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                        .map_err(|e| e.to_string())?;
+                    rows.flatten().collect()
+                }
+            }
+        };
+
+        let mut updated = 0usize;
+        for (img_id, fpath) in targets {
+            let p = Path::new(&fpath);
+            if !p.is_file() {
+                continue;
+            }
+            if let Ok((colors, thumb_path)) = regenerate_media_extras(p, &state_clone.thumb_dir) {
+                let cjson = serde_json::to_string(&colors).map_err(|e| e.to_string())?;
+                let thumb_str = thumb_path.to_string_lossy().to_string();
+                let conn = state_clone.db.lock();
+                conn.execute(
+                    "UPDATE images SET dominant_colors = ?1, thumbnail_path = ?2 WHERE id = ?3",
+                    params![cjson, thumb_str, img_id],
+                )
+                .map_err(|e| e.to_string())?;
+                updated += 1;
+            }
+        }
+        Ok(updated)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

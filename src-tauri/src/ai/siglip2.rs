@@ -1,6 +1,7 @@
 use crate::ai::build_ort_session;
-use crate::db::vector_index::l2_normalize;
+use crate::db::{vector_index::l2_normalize, TAG_STORE_FLOOR};
 use anyhow::{anyhow, Result};
+use half::f16;
 use image::{imageops::FilterType, DynamicImage};
 use ndarray::{Array2, Array4};
 use ort::{session::Session, value::Tensor};
@@ -75,7 +76,7 @@ pub fn prepare_siglip2_tokens(
     let lowered = raw_text.trim().to_lowercase();
     let enc = tokenizer
         .encode(lowered, true)
-        .map_err(|e| anyhow!("SigLIP2 Tokenisierungsfehler: {e}"))?;
+        .map_err(|e| anyhow!("SigLIP 2 tokenization failed: {e}"))?;
 
     let mut ids: Vec<i64> = enc.get_ids().iter().map(|&id| id as i64).collect();
     if let Some(eos) = eos_id {
@@ -103,8 +104,37 @@ pub fn prepare_siglip2_tokens(
     Ok((id_arr, mask_arr))
 }
 
+fn pool_and_normalize_2d_or_3d(shape: &[i64], data: &[f32]) -> Option<Vec<f32>> {
+    if shape.len() == 2 && shape[0] == 1 && shape[1] >= 256 {
+        let mut v = data.to_vec();
+        l2_normalize(&mut v);
+        return Some(v);
+    }
+    if shape.len() == 3 && shape[0] == 1 {
+        let seq = shape[1] as usize;
+        let dim = shape[2] as usize;
+        if dim >= 256 && data.len() >= seq * dim {
+            let mut pooled = vec![0.0f32; dim];
+            for s in 0..seq {
+                let row = &data[s * dim..(s + 1) * dim];
+                for d in 0..dim {
+                    pooled[d] += row[d];
+                }
+            }
+            if seq > 0 {
+                for v in &mut pooled {
+                    *v /= seq as f32;
+                }
+            }
+            l2_normalize(&mut pooled);
+            return Some(pooled);
+        }
+    }
+    None
+}
+
 fn extract_pooled_l2_embedding(outputs: &ort::session::SessionOutputs<'_>) -> Result<Vec<f32>> {
-    // Prefer dedicated 2D embedding output (pooler_output / image_embeds / text_embeds)
+    // 1. Prefer dedicated 2D embedding output (pooler_output / image_embeds / text_embeds) in f32 or f16
     for idx in (0..outputs.len()).rev() {
         if let Ok((shape, slice)) = outputs[idx].try_extract_tensor::<f32>() {
             if shape.len() == 2 && shape[0] == 1 && shape[1] >= 256 {
@@ -113,31 +143,44 @@ fn extract_pooled_l2_embedding(outputs: &ort::session::SessionOutputs<'_>) -> Re
                 return Ok(v);
             }
         }
+        if let Ok((shape, slice)) = outputs[idx].try_extract_tensor::<f16>() {
+            if shape.len() == 2 && shape[0] == 1 && shape[1] >= 256 {
+                let mut v: Vec<f32> = slice.iter().map(|x| x.to_f32()).collect();
+                l2_normalize(&mut v);
+                return Ok(v);
+            }
+        }
     }
-    // Fallback: mean-pool 3D sequence output [1, seq_len, hidden_dim]
-    let (shape, slice) = outputs[0].try_extract_tensor::<f32>()?;
-    if shape.len() == 3 && shape[0] == 1 {
-        let seq = shape[1] as usize;
-        let dim = shape[2] as usize;
-        let mut pooled = vec![0.0f32; dim];
-        for s in 0..seq {
-            let row = &slice[s * dim..(s + 1) * dim];
-            for d in 0..dim {
-                pooled[d] += row[d];
+
+    // 2. Fallback: mean-pool 3D sequence output [1, seq_len, hidden_dim] in f32 or f16
+    for idx in 0..outputs.len() {
+        if let Ok((shape, slice)) = outputs[idx].try_extract_tensor::<f32>() {
+            if let Some(v) = pool_and_normalize_2d_or_3d(shape, slice) {
+                return Ok(v);
             }
         }
-        if seq > 0 {
-            for v in &mut pooled {
-                *v /= seq as f32;
+        if let Ok((shape, slice)) = outputs[idx].try_extract_tensor::<f16>() {
+            let f32_data: Vec<f32> = slice.iter().map(|x| x.to_f32()).collect();
+            if let Some(v) = pool_and_normalize_2d_or_3d(shape, &f32_data) {
+                return Ok(v);
             }
         }
-        l2_normalize(&mut pooled);
-        return Ok(pooled);
+    }
+
+    let mut desc = Vec::new();
+    for idx in 0..outputs.len() {
+        if let Ok((shape, _)) = outputs[idx].try_extract_tensor::<f32>() {
+            desc.push(format!("#{idx}: f32 {:?}", &**shape));
+        } else if let Ok((shape, _)) = outputs[idx].try_extract_tensor::<f16>() {
+            desc.push(format!("#{idx}: f16 {:?}", &**shape));
+        } else {
+            desc.push(format!("#{idx}: non-float tensor"));
+        }
     }
 
     Err(anyhow!(
-        "Unerwartete SigLIP2 Output-Tensor-Shape: {:?}",
-        &**shape
+        "Unexpected SigLIP 2 output tensor shapes: {}",
+        desc.join(", ")
     ))
 }
 
@@ -157,7 +200,7 @@ impl Siglip2Engine {
 
         let tok_path = model_dir.join("tokenizer.json");
         let mut tokenizer = Tokenizer::from_file(&tok_path)
-            .map_err(|e| anyhow!("Konnte SigLIP2 tokenizer.json nicht laden: {e}"))?;
+            .map_err(|e| anyhow!("Failed to load SigLIP 2 tokenizer.json: {e}"))?;
         let _ = tokenizer.with_padding(None);
         let _ = tokenizer.with_truncation(None);
 
@@ -238,7 +281,7 @@ impl Siglip2Engine {
                 let cos: f32 = img_emb.iter().zip(txt_emb.iter()).map(|(a, b)| a * b).sum();
                 // Map typical SigLIP2 cosine range (~0.08 .. 0.28) to calibrated confidence [0..1]
                 let calibrated = (1.0 / (1.0 + (-((cos - 0.12) * 18.0)).exp())).clamp(0.0, 0.99);
-                if calibrated >= 0.24 {
+                if calibrated >= TAG_STORE_FLOOR {
                     Some((tag.clone(), calibrated))
                 } else {
                     None
@@ -250,7 +293,7 @@ impl Siglip2Engine {
             b.1.partial_cmp(&a.1)
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
-        scored.truncate(6);
+        scored.truncate(8);
 
         Ok((img_emb, scored))
     }

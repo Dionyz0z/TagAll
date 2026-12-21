@@ -12,7 +12,7 @@
   body {
     margin: 0;
     font-family: "Inter", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #111214;
+    background-color: #111113;
     color: #e6e7eb;
     user-select: none;
   }
@@ -23,10 +23,10 @@
   }
 }
 
-/* Subtle dark scrollbars matching Refern */
+/* Subtle dark scrollbars */
 ::-webkit-scrollbar {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -34,12 +34,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2b2e37;
+  background: rgba(255, 255, 255, 0.10);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3d414d;
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .checkerboard-bg {
