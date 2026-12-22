@@ -34,10 +34,15 @@ export const en: Record<string, string> = {
   "sidebar.stop": "Stop",
   "sidebar.stopQueue": "Stop tagging queue",
   "sidebar.tagAll": "Tag all ({count})",
-  "sidebar.tagAllTitle": "Analyze all {count} untagged images now",
+  "sidebar.retryFailed": "Retry ({count})",
+  "sidebar.tagAllTitle": "Analyze all {count} untagged/failed images now",
   "sidebar.queueStats": "{done} tagged · {untagged} untagged",
+  "sidebar.failedStats": "{count} failed",
+  "sidebar.failedStatsTitle": "Click to show images that failed AI analysis",
   "sidebar.freeVram": "Free VRAM",
   "sidebar.freeVramTitle": "Unload AI models from GPU VRAM",
+  "sidebar.toggleLeft": "Toggle left sidebar (Ctrl+B)",
+  "sidebar.toggleRight": "Toggle right inspector (Ctrl+I)",
 
   // Folder scan live progress
   "scan.discovering": "Scanning folder \"{name}\"...",

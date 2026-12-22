@@ -148,7 +148,8 @@ pub async fn find_similar_images(
         if let Some(fpath) = file_path_opt {
             let state_clone = Arc::clone(&state);
             let computed = tokio::task::spawn_blocking(move || -> Result<Option<Vec<f32>>, String> {
-                let img = image::open(&fpath).map_err(|e| format!("Failed to decode image: {e}"))?;
+                let img = crate::indexer::media::decode_image_forgiving(std::path::Path::new(&fpath))
+                    .map_err(|e| format!("Failed to decode image: {e}"))?;
                 let mut ai = state_clone.ai.lock();
                 let Some(siglip) = ai.ensure_siglip2().map_err(|e| e.to_string())? else {
                     return Ok(None);

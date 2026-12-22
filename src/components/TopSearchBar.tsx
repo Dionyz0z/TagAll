@@ -3,6 +3,10 @@ import {
   BookmarkPlus,
   EyeOff,
   FileEdit,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Search,
   Settings,
   Shield,
@@ -38,6 +42,10 @@ interface TopSearchBarProps {
   onRenameView: () => void;
   onOpenSettings: () => void;
   onSaveSmartView: (name: string) => void;
+  leftCollapsed?: boolean;
+  onToggleLeftSidebar?: () => void;
+  rightCollapsed?: boolean;
+  onToggleRightSidebar?: () => void;
 }
 
 export const TopSearchBar: React.FC<TopSearchBarProps> = ({
@@ -64,6 +72,10 @@ export const TopSearchBar: React.FC<TopSearchBarProps> = ({
   onRenameView,
   onOpenSettings,
   onSaveSmartView,
+  leftCollapsed = false,
+  onToggleLeftSidebar,
+  rightCollapsed = false,
+  onToggleRightSidebar,
 }) => {
   const { t } = useI18n();
   const [suggestions, setSuggestions] = useState<TagCount[]>([]);
@@ -114,9 +126,28 @@ export const TopSearchBar: React.FC<TopSearchBarProps> = ({
 
   return (
     <div className="shrink-0 z-20 bg-[#17171a] border-b border-white/[0.06]">
-      <header className="h-14 px-4 flex items-center gap-3">
+      <header className="h-14 px-3.5 flex items-center gap-2.5">
+        {onToggleLeftSidebar && (
+          <button
+            type="button"
+            onClick={onToggleLeftSidebar}
+            title={t("sidebar.toggleLeft")}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+              leftCollapsed
+                ? "bg-white/[0.08] text-zinc-100"
+                : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]"
+            }`}
+          >
+            {leftCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        )}
+
         {/* Left: Current location title + count */}
-        <div className="hidden lg:flex items-baseline gap-2 shrink-0 max-w-[210px]">
+        <div className="hidden lg:flex items-baseline gap-2 shrink-0 max-w-[200px]">
           <h1
             className="text-[14px] font-semibold text-zinc-100 truncate"
             title={locationTitle}
@@ -246,7 +277,24 @@ export const TopSearchBar: React.FC<TopSearchBarProps> = ({
                   onMouseDown={() => handlePickSuggestion(s.name)}
                   className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between hover:bg-white/[0.06] text-zinc-200 cursor-pointer"
                 >
-                  <span className="truncate font-mono">{s.name}</span>
+                  <span className="truncate font-mono flex items-center gap-2">
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                        s.category === "character"
+                          ? "bg-emerald-400"
+                          : s.category === "copyright"
+                          ? "bg-purple-400"
+                          : s.category === "artist"
+                          ? "bg-amber-400"
+                          : s.category === "rating"
+                          ? "bg-rose-400"
+                          : s.category === "meta"
+                          ? "bg-zinc-500"
+                          : "bg-sky-400"
+                      }`}
+                    />
+                    <span className="truncate">{s.name}</span>
+                  </span>
                   <span className="text-[11px] text-zinc-500 ml-2">
                     {s.count}
                   </span>
@@ -343,6 +391,25 @@ export const TopSearchBar: React.FC<TopSearchBarProps> = ({
               <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-indigo-400" />
             )}
           </button>
+
+          {onToggleRightSidebar && (
+            <button
+              type="button"
+              onClick={onToggleRightSidebar}
+              title={t("sidebar.toggleRight")}
+              className={`p-2 rounded-lg transition-colors cursor-pointer ${
+                rightCollapsed
+                  ? "bg-white/[0.08] text-zinc-100"
+                  : "text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.05]"
+              }`}
+            >
+              {rightCollapsed ? (
+                <PanelRightOpen className="w-4 h-4" />
+              ) : (
+                <PanelRightClose className="w-4 h-4" />
+              )}
+            </button>
+          )}
 
           {showViewMenu && (
             <>

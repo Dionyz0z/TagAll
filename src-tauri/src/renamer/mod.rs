@@ -124,6 +124,15 @@ pub fn extract_leading_numeric_id(stem: &str) -> Option<String> {
     None
 }
 
+fn is_emoticon_or_symbol_tag(name: &str) -> bool {
+    if name
+        .chars()
+        .any(|c| matches!(c, ':' | ';' | '<' | '>' | '^' | '=' | '?' | '!' | '~'))
+    {
+        return true;
+    }
+    sanitize_filename_token(name).len() < 2
+}
 fn is_token_subsequence(needle: &[&str], haystack: &[&str]) -> bool {
     if needle.is_empty() || needle.len() >= haystack.len() {
         return false;
@@ -200,6 +209,9 @@ pub fn build_booru_filename(
                     || t.category == "rating"
                     || excluded.contains(t.name.as_str()))
             {
+                return false;
+            }
+            if is_emoticon_or_symbol_tag(&t.name) {
                 return false;
             }
             !sanitize_filename_token(&t.name).is_empty()

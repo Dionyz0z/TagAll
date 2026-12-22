@@ -425,13 +425,23 @@ fn cleanup_legacy_jpg_thumbs(thumb_dir: &Path, sha24: &str) {
     let _ = std::fs::remove_file(thumb_dir.join(format!("{sha24}.jpg")));
 }
 
+pub fn decode_image_forgiving(path: &Path) -> Result<DynamicImage> {
+    let reader = image::ImageReader::open(path)
+        .with_context(|| format!("Failed to open image file: {}", path.display()))?
+        .with_guessed_format()
+        .with_context(|| format!("Failed to inspect image header: {}", path.display()))?;
+    reader
+        .decode()
+        .or_else(|_| image::open(path))
+        .with_context(|| format!("Failed to decode image: {}", path.display()))
+}
+
 pub fn regenerate_media_extras(path: &Path, thumb_dir: &Path) -> Result<(Vec<String>, PathBuf)> {
     let (sha256, _) = compute_sha256(path)?;
     std::fs::create_dir_all(thumb_dir)?;
     let sha24 = &sha256[..24];
     let thumb_path = thumb_dir.join(format!("{sha24}_640.webp"));
-    let img = image::open(path)
-        .with_context(|| format!("Failed to decode image: {}", path.display()))?;
+    let img = decode_image_forgiving(path)?;
     let dominant_colors = extract_dominant_colors(&img, 5);
     write_thumbnail_640(&img, &thumb_path, true)?;
     cleanup_legacy_jpg_thumbs(thumb_dir, sha24);
@@ -444,8 +454,7 @@ pub fn inspect_and_prepare_media(path: &Path, thumb_dir: &Path) -> Result<MediaM
 
     let sha24 = &sha256[..24];
     let thumb_path = thumb_dir.join(format!("{sha24}_640.webp"));
-    let img = image::open(path)
-        .with_context(|| format!("Failed to decode image: {}", path.display()))?;
+    let img = decode_image_forgiving(path)?;
     let (width, height) = img.dimensions();
     let dominant_colors = extract_dominant_colors(&img, 5);
     write_thumbnail_640(&img, &thumb_path, false)?;

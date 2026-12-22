@@ -1,5 +1,5 @@
 use crate::ai::build_ort_session;
-use crate::db::{normalize_tag_name, TAG_STORE_FLOOR};
+use crate::db::TAG_STORE_FLOOR;
 use anyhow::{anyhow, Context, Result};
 use image::{imageops::FilterType, DynamicImage, GenericImageView, Rgb, RgbImage};
 use ndarray::Array4;
@@ -88,7 +88,7 @@ fn load_selected_tags_csv(csv_path: &Path) -> Result<Vec<TagVocabItem>> {
         let raw_name = rec.get(name_idx).unwrap_or("").trim();
         let raw_cat = rec.get(cat_idx).unwrap_or("0").trim();
         vocab.push(TagVocabItem {
-            name: normalize_tag_name(raw_name),
+            name: raw_name.to_lowercase().replace(' ', "_"),
             category: map_danbooru_category(raw_cat),
         });
     }
@@ -206,6 +206,9 @@ impl CaformerTagger {
                 continue;
             }
 
+            if item.name.is_empty() {
+                continue;
+            }
             if prob >= TAG_STORE_FLOOR {
                 tags.push(CaformerPrediction {
                     name: item.name.clone(),

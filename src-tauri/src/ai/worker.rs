@@ -216,7 +216,7 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
             let state_clone = Arc::clone(&state);
             let path_buf = PathBuf::from(&file_path);
             let infer_res = tokio::task::spawn_blocking(move || -> Result<ImageAiAnalysis> {
-                let img = image::open(&path_buf)?;
+                let img = crate::indexer::media::decode_image_forgiving(&path_buf)?;
                 let mut ai = state_clone.ai.lock();
                 ai.analyze_image(&img)
             })

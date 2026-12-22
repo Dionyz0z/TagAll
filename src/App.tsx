@@ -61,6 +61,122 @@ export const App: React.FC = () => {
   const [viewMode, setViewMode] = useState<"grid" | "canvas">("grid");
   const [mediaVersion, setMediaVersion] = useState<number>(() => Date.now());
 
+  // Resizable & Collapsible Sidebars
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("tagall.ui.leftCollapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("tagall.ui.rightCollapsed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem("tagall.ui.leftWidth"));
+      return Number.isFinite(n) && n >= 200 && n <= 440 ? n : 256;
+    } catch {
+      return 256;
+    }
+  });
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem("tagall.ui.rightWidth"));
+      return Number.isFinite(n) && n >= 260 && n <= 560 ? n : 340;
+    } catch {
+      return 340;
+    }
+  });
+  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(
+    null
+  );
+
+  const toggleLeftSidebar = useCallback(() => {
+    setLeftCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("tagall.ui.leftCollapsed", next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const toggleRightSidebar = useCallback(() => {
+    setRightCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("tagall.ui.rightCollapsed", next ? "1" : "0");
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleLeftSidebar();
+      } else if (e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        toggleRightSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [toggleLeftSidebar, toggleRightSidebar]);
+
+  const startResize = useCallback(
+    (side: "left" | "right", startX: number) => {
+      const initialWidth = side === "left" ? leftWidth : rightWidth;
+      setResizingSide(side);
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+
+      let latestWidth = initialWidth;
+      const onMove = (ev: MouseEvent) => {
+        if (side === "left") {
+          latestWidth = Math.max(
+            200,
+            Math.min(440, initialWidth + (ev.clientX - startX))
+          );
+          setLeftWidth(latestWidth);
+        } else {
+          latestWidth = Math.max(
+            260,
+            Math.min(560, initialWidth + (startX - ev.clientX))
+          );
+          setRightWidth(latestWidth);
+        }
+      };
+
+      const onUp = () => {
+        setResizingSide(null);
+        document.body.style.cursor = "";
+        document.body.style.userSelect = "";
+        try {
+          localStorage.setItem(
+            side === "left" ? "tagall.ui.leftWidth" : "tagall.ui.rightWidth",
+            String(Math.round(latestWidth))
+          );
+        } catch {}
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [leftWidth, rightWidth]
+  );
+
   // Selection, Detail Inspector & Context Menu
   const [activeImageId, setActiveImageId] = useState<number | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -512,128 +628,160 @@ export const App: React.FC = () => {
       {/* Main 3-Pane Workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Left Navigation & Folders Rail */}
-        <SidebarLeft
-          folders={folders}
-          activeFolderId={activeFolderId}
-          onSelectFolder={(fid) => {
-            setActiveSmartViewId(null);
-            setRatingFilter(null);
-            setHasOcrFilter(null);
-            setTagStatusFilter(null);
-            setActiveFolderId(fid);
-          }}
-          onAddFolder={handleAddFolder}
-          onRescanFolder={async (fid) => {
-            const folderObj = folders.find((f) => f.id === fid);
-            const shortName =
-              folderObj?.path.split(/[\\/]/).filter(Boolean).pop() ||
-              folderObj?.path ||
-              "";
-            lastScanRefreshRef.current = { ts: Date.now(), added: 0 };
-            setScanProgress({
-              folderId: fid,
-              folderName: shortName,
-              processed: 0,
-              total: 0,
-              added: 0,
-              currentFile: "",
-              done: false,
-            });
-            try {
-              const s = await api.rescanFolder(fid);
-              await refreshSidebarMeta();
-              await runSearch();
-              showToast(
-                t("toast.folderRescanned", {
-                  added: s.added,
-                  removed: s.removed,
-                })
-              );
-            } catch (err) {
-              showToast(t("toast.error", { error: String(err) }));
-            } finally {
-              setScanProgress(null);
-            }
-          }}
-          onRemoveFolder={async (fid) => {
-            const removedImageIds = new Set(
-              images.filter((img) => img.folderId === fid).map((img) => img.id)
-            );
-            await api.removeFolder(fid);
-            if (activeFolderId === fid) {
-              setActiveFolderId(null);
-            }
-            if (
-              (activeDetail && activeDetail.folderId === fid) ||
-              (activeImageId !== null && removedImageIds.has(activeImageId))
-            ) {
-              setActiveImageId(null);
-              setActiveDetail(null);
-              if (viewMode === "canvas") setViewMode("grid");
-            }
-            if (removedImageIds.size > 0) {
-              setSelectedIds((prev) => {
-                const next = new Set(prev);
-                for (const id of removedImageIds) next.delete(id);
-                return next;
-              });
-              if (similarAnchor && removedImageIds.has(similarAnchor.id)) {
+        {!leftCollapsed && (
+          <>
+            <SidebarLeft
+              width={leftWidth}
+              folders={folders}
+              activeFolderId={activeFolderId}
+              onSelectFolder={(fid) => {
+                setActiveSmartViewId(null);
+                setRatingFilter(null);
+                setHasOcrFilter(null);
+                setTagStatusFilter(null);
+                setActiveFolderId(fid);
+              }}
+              onAddFolder={handleAddFolder}
+              onRescanFolder={async (fid) => {
+                const folderObj = folders.find((f) => f.id === fid);
+                const shortName =
+                  folderObj?.path.split(/[\\/]/).filter(Boolean).pop() ||
+                  folderObj?.path ||
+                  "";
+                lastScanRefreshRef.current = { ts: Date.now(), added: 0 };
+                setScanProgress({
+                  folderId: fid,
+                  folderName: shortName,
+                  processed: 0,
+                  total: 0,
+                  added: 0,
+                  currentFile: "",
+                  done: false,
+                });
+                try {
+                  const s = await api.rescanFolder(fid);
+                  await refreshSidebarMeta();
+                  await runSearch();
+                  showToast(
+                    t("toast.folderRescanned", {
+                      added: s.added,
+                      removed: s.removed,
+                    })
+                  );
+                } catch (err) {
+                  showToast(t("toast.error", { error: String(err) }));
+                } finally {
+                  setScanProgress(null);
+                }
+              }}
+              onRemoveFolder={async (fid) => {
+                const removedImageIds = new Set(
+                  images
+                    .filter((img) => img.folderId === fid)
+                    .map((img) => img.id)
+                );
+                await api.removeFolder(fid);
+                if (activeFolderId === fid) {
+                  setActiveFolderId(null);
+                }
+                if (
+                  (activeDetail && activeDetail.folderId === fid) ||
+                  (activeImageId !== null && removedImageIds.has(activeImageId))
+                ) {
+                  setActiveImageId(null);
+                  setActiveDetail(null);
+                  if (viewMode === "canvas") setViewMode("grid");
+                }
+                if (removedImageIds.size > 0) {
+                  setSelectedIds((prev) => {
+                    const next = new Set(prev);
+                    for (const id of removedImageIds) next.delete(id);
+                    return next;
+                  });
+                  if (similarAnchor && removedImageIds.has(similarAnchor.id)) {
+                    setSimilarAnchor(null);
+                  }
+                }
+                await refreshSidebarMeta();
+                await runSearch();
+              }}
+              onUpdateFolder={async (fid, autoTag, autoRename, tpl) => {
+                const next = await api.updateFolderSettings(
+                  fid,
+                  autoTag,
+                  autoRename,
+                  tpl
+                );
+                setFolders(next);
+              }}
+              smartViews={smartViews}
+              activeSmartViewId={activeSmartViewId}
+              onSelectSmartView={handleSelectSmartView}
+              onDeleteSmartView={async (vid) => {
+                const next = await api.deleteSmartView(vid);
+                setSmartViews(next);
+                if (activeSmartViewId === vid) handleResetAllFilters();
+              }}
+              onResetAllFilters={handleResetAllFilters}
+              topTags={topTags}
+              requiredTags={requiredTags}
+              onToggleTagFilter={(tag) => {
                 setSimilarAnchor(null);
-              }
-            }
-            await refreshSidebarMeta();
-            await runSearch();
-          }}
-          onUpdateFolder={async (fid, autoTag, autoRename, tpl) => {
-            const next = await api.updateFolderSettings(
-              fid,
-              autoTag,
-              autoRename,
-              tpl
-            );
-            setFolders(next);
-          }}
-          smartViews={smartViews}
-          activeSmartViewId={activeSmartViewId}
-          onSelectSmartView={handleSelectSmartView}
-          onDeleteSmartView={async (vid) => {
-            const next = await api.deleteSmartView(vid);
-            setSmartViews(next);
-            if (activeSmartViewId === vid) handleResetAllFilters();
-          }}
-          onResetAllFilters={handleResetAllFilters}
-          topTags={topTags}
-          requiredTags={requiredTags}
-          onToggleTagFilter={(tag) => {
-            setSimilarAnchor(null);
-            setRequiredTags((prev) =>
-              prev.includes(tag)
-                ? prev.filter((tg) => tg !== tag)
-                : [...prev, tag]
-            );
-          }}
-          queueStats={queueStats}
-          activeProvider={modelsOverview?.activeProvider || "DirectML"}
-          onQueueUntagged={async () => {
-            if (installedModelsCount === 0) {
-              setSettingsTab("models");
-              setShowSettings(true);
-              showToast(t("toast.noModels"));
-              return;
-            }
-            const cnt = await api.queueAllUntagged();
-            showToast(t("toast.queuedMany", { count: cnt }));
-            api.getQueueStats().then(setQueueStats);
-          }}
-          onCancelQueue={async () => {
-            const stopped = await api.cancelTaggingQueue();
-            showToast(t("toast.queueStopped", { count: stopped }));
-            api.getQueueStats().then(setQueueStats);
-            runSearch();
-          }}
-          onUnloadVram={handleUnloadVram}
-          scanProgress={scanProgress}
-        />
+                setRequiredTags((prev) =>
+                  prev.includes(tag)
+                    ? prev.filter((tg) => tg !== tag)
+                    : [...prev, tag]
+                );
+              }}
+              queueStats={queueStats}
+              activeProvider={modelsOverview?.activeProvider || "DirectML"}
+              onQueueUntagged={async () => {
+                if (installedModelsCount === 0) {
+                  setSettingsTab("models");
+                  setShowSettings(true);
+                  showToast(t("toast.noModels"));
+                  return;
+                }
+                const cnt = await api.queueAllUntagged();
+                showToast(t("toast.queuedMany", { count: cnt }));
+                api.getQueueStats().then(setQueueStats);
+              }}
+              onCancelQueue={async () => {
+                const stopped = await api.cancelTaggingQueue();
+                showToast(t("toast.queueStopped", { count: stopped }));
+                api.getQueueStats().then(setQueueStats);
+                runSearch();
+              }}
+              onUnloadVram={handleUnloadVram}
+              onFilterFailed={() => {
+                setSimilarAnchor(null);
+                setActiveSmartViewId(null);
+                setTagStatusFilter((prev) =>
+                  prev === "error" ? null : "error"
+                );
+              }}
+              isFilteringFailed={tagStatusFilter === "error"}
+              scanProgress={scanProgress}
+            />
+            <div
+              onMouseDown={(e) => {
+                e.preventDefault();
+                startResize("left", e.clientX);
+              }}
+              onDoubleClick={() => {
+                setLeftWidth(256);
+                try {
+                  localStorage.setItem("tagall.ui.leftWidth", "256");
+                } catch {}
+              }}
+              className={`w-1 shrink-0 cursor-col-resize transition-colors z-30 ${
+                resizingSide === "left"
+                  ? "bg-indigo-500/70"
+                  : "bg-transparent hover:bg-indigo-500/40"
+              }`}
+            />
+          </>
+        )}
 
         {/* Center Column: Top Bar + Virtualized Masonry Gallery OR Detail Canvas + Selection Bar */}
         <div className="relative flex-1 flex flex-col min-w-0 h-full">
@@ -678,6 +826,10 @@ export const App: React.FC = () => {
               setShowSettings(true);
             }}
             onSaveSmartView={handleSaveSmartView}
+            leftCollapsed={leftCollapsed}
+            onToggleLeftSidebar={toggleLeftSidebar}
+            rightCollapsed={rightCollapsed}
+            onToggleRightSidebar={toggleRightSidebar}
           />
 
           {scanProgress && (
@@ -792,6 +944,7 @@ export const App: React.FC = () => {
                   setSimilarAnchor(null);
                   setQuery("");
                   setRequiredTags([]);
+                  setTagStatusFilter(null);
                 }}
               />
 
@@ -819,31 +972,53 @@ export const App: React.FC = () => {
         </div>
 
         {/* Right Refern-Inspired Inspector Sidebar */}
-        <InspectorRight
-          detail={activeDetail}
-          renameOptions={renameOptions}
-          onDetailUpdated={(updated) => {
-            setActiveDetail(updated);
-            runSearch();
-            api.autocompleteTags(undefined, 80).then(setTopTags);
-          }}
-          onMediaRecomputed={(updated) => {
-            setMediaVersion(Date.now());
-            setActiveDetail(updated);
-            runSearch();
-          }}
-          onImageRenamed={(imgId) => {
-            api.getImageDetails(imgId).then(setActiveDetail);
-            runSearch();
-          }}
-          onClickTagSearch={(tag) => {
-            setSimilarAnchor(null);
-            setRequiredTags((prev) =>
-              prev.includes(tag) ? prev : [...prev, tag]
-            );
-          }}
-          onToast={showToast}
-        />
+        {!rightCollapsed && (
+          <>
+            <div
+              onMouseDown={(e) => {
+                e.preventDefault();
+                startResize("right", e.clientX);
+              }}
+              onDoubleClick={() => {
+                setRightWidth(340);
+                try {
+                  localStorage.setItem("tagall.ui.rightWidth", "340");
+                } catch {}
+              }}
+              className={`w-1 shrink-0 cursor-col-resize transition-colors z-30 ${
+                resizingSide === "right"
+                  ? "bg-indigo-500/70"
+                  : "bg-transparent hover:bg-indigo-500/40"
+              }`}
+            />
+            <InspectorRight
+              width={rightWidth}
+              detail={activeDetail}
+              renameOptions={renameOptions}
+              onDetailUpdated={(updated) => {
+                setActiveDetail(updated);
+                runSearch();
+                api.autocompleteTags(undefined, 80).then(setTopTags);
+              }}
+              onMediaRecomputed={(updated) => {
+                setMediaVersion(Date.now());
+                setActiveDetail(updated);
+                runSearch();
+              }}
+              onImageRenamed={(imgId) => {
+                api.getImageDetails(imgId).then(setActiveDetail);
+                runSearch();
+              }}
+              onClickTagSearch={(tag) => {
+                setSimilarAnchor(null);
+                setRequiredTags((prev) =>
+                  prev.includes(tag) ? prev : [...prev, tag]
+                );
+              }}
+              onToast={showToast}
+            />
+          </>
+        )}
       </div>
 
       {/* Custom Dark Right-Click Context Menu */}
@@ -958,7 +1133,10 @@ export const App: React.FC = () => {
 
       {/* Floating Toast Notification */}
       {toast && (
-        <div className="fixed bottom-5 right-[348px] z-50 px-3.5 py-2 rounded-lg bg-[#222228] border border-white/[0.1] text-xs text-zinc-100 shadow-2xl">
+        <div
+          style={{ right: `${rightCollapsed ? 20 : rightWidth + 16}px` }}
+          className="fixed bottom-5 z-50 px-3.5 py-2 rounded-lg bg-[#222228] border border-white/[0.1] text-xs text-zinc-100 shadow-2xl"
+        >
           {toast}
         </div>
       )}

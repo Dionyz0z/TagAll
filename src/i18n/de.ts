@@ -34,10 +34,15 @@ export const de: Record<string, string> = {
   "sidebar.stop": "Stopp",
   "sidebar.stopQueue": "Warteschlange stoppen",
   "sidebar.tagAll": "Alle ({count})",
-  "sidebar.tagAllTitle": "Alle {count} ungetaggten Bilder jetzt analysieren",
+  "sidebar.retryFailed": "Retry ({count})",
+  "sidebar.tagAllTitle": "Alle {count} offenen/fehlgeschlagenen Bilder jetzt analysieren",
   "sidebar.queueStats": "{done} getaggt · {untagged} offen",
+  "sidebar.failedStats": "{count} Fehler",
+  "sidebar.failedStatsTitle": "Klicken, um fehlgeschlagene Bilder anzuzeigen",
   "sidebar.freeVram": "VRAM frei",
   "sidebar.freeVramTitle": "KI-Modelle aus dem GPU-VRAM entladen",
+  "sidebar.toggleLeft": "Linke Seitenleiste ein-/ausblenden (Ctrl+B)",
+  "sidebar.toggleRight": "Rechten Inspector ein-/ausblenden (Ctrl+I)",
 
   // Folder scan live progress
   "scan.discovering": "Scanne Ordner \"{name}\"...",

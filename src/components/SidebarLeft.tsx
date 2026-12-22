@@ -27,6 +27,7 @@ import type {
 } from "../types/models";
 
 interface SidebarLeftProps {
+  width?: number;
   folders: FolderRecord[];
   activeFolderId: number | null;
   onSelectFolder: (folderId: number | null) => void;
@@ -52,10 +53,13 @@ interface SidebarLeftProps {
   onQueueUntagged: () => void;
   onCancelQueue: () => void;
   onUnloadVram: () => void;
+  onFilterFailed?: () => void;
+  isFilteringFailed?: boolean;
   scanProgress?: FolderScanProgressEvent | null;
 }
 
 export const SidebarLeft: React.FC<SidebarLeftProps> = ({
+  width = 256,
   folders,
   activeFolderId,
   onSelectFolder,
@@ -76,6 +80,8 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
   onQueueUntagged,
   onCancelQueue,
   onUnloadVram,
+  onFilterFailed,
+  isFilteringFailed = false,
   scanProgress,
 }) => {
   const { t } = useI18n();
@@ -127,8 +133,16 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
       )
     : topTags;
 
-  const totalImages = folders.reduce((acc, f) => acc + f.imageCount, 0);
+  const statsTotal =
+    queueStats.untagged +
+    queueStats.pending +
+    queueStats.processing +
+    queueStats.done +
+    queueStats.error;
+  const folderSum = folders.reduce((acc, f) => acc + f.imageCount, 0);
+  const totalImages = statsTotal > 0 ? statsTotal : folderSum;
   const busyCount = queueStats.pending + queueStats.processing;
+  const actionableCount = queueStats.untagged + queueStats.error;
   const scanPct =
     scanProgress && scanProgress.total > 0
       ? Math.min(
@@ -138,7 +152,10 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
       : null;
 
   return (
-    <aside className="w-[252px] bg-[#17171a] border-r border-white/[0.06] flex flex-col h-full shrink-0 select-none">
+    <aside
+      style={{ width: `${width}px` }}
+      className="bg-[#17171a] border-r border-white/[0.06] flex flex-col h-full shrink-0 select-none"
+    >
       {/* Main Flex Column: Views -> Spacious Folders -> Extended Tags List */}
       <div className="flex-1 min-h-0 flex flex-col px-2.5 py-3.5 overflow-y-auto">
         {/* All Images + Smart Views */}
@@ -459,28 +476,49 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
               {t("sidebar.stop")}
             </button>
           ) : (
-            (queueStats.untagged > 0 || queueStats.error > 0) && (
+            actionableCount > 0 && (
               <button
                 type="button"
                 onClick={onQueueUntagged}
                 title={t("sidebar.tagAllTitle", {
-                  count: queueStats.untagged,
+                  count: actionableCount,
                 })}
                 className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/[0.07] hover:bg-white/[0.12] text-zinc-200 text-[11px] font-medium cursor-pointer shrink-0"
               >
                 <Play className="w-2.5 h-2.5 text-emerald-400" />
-                {t("sidebar.tagAll", { count: queueStats.untagged })}
+                {queueStats.untagged > 0
+                  ? t("sidebar.tagAll", { count: actionableCount })
+                  : t("sidebar.retryFailed", { count: queueStats.error })}
               </button>
             )
           )}
         </div>
-        <div className="flex items-center justify-between text-[11px] text-zinc-500">
-          <span>{activeProvider}</span>
-          <span>
-            {t("sidebar.queueStats", {
-              done: queueStats.done,
-              untagged: queueStats.untagged,
-            })}
+        <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-500">
+          <span className="truncate">{activeProvider}</span>
+          <span className="flex items-center gap-1 shrink-0">
+            <span>
+              {t("sidebar.queueStats", {
+                done: queueStats.done,
+                untagged: queueStats.untagged,
+              })}
+            </span>
+            {queueStats.error > 0 && (
+              <>
+                <span>·</span>
+                <button
+                  type="button"
+                  onClick={onFilterFailed}
+                  title={t("sidebar.failedStatsTitle")}
+                  className={`cursor-pointer transition-colors ${
+                    isFilteringFailed
+                      ? "text-rose-300 font-medium underline"
+                      : "text-rose-400/90 hover:text-rose-300"
+                  }`}
+                >
+                  {t("sidebar.failedStats", { count: queueStats.error })}
+                </button>
+              </>
+            )}
           </span>
         </div>
       </div>

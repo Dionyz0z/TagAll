@@ -342,7 +342,7 @@ pub async fn copy_image_to_clipboard(
     };
 
     tokio::task::spawn_blocking(move || -> Result<(), String> {
-        let img = image::open(&file_path)
+        let img = crate::indexer::media::decode_image_forgiving(Path::new(&file_path))
             .map_err(|e| format!("Failed to decode image for clipboard: {e}"))?
             .to_rgba8();
         let (w, h) = img.dimensions();

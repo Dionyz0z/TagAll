@@ -309,28 +309,60 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> Result<()> {
 
 pub fn normalize_tag_name(raw: &str) -> String {
     let trimmed = raw.trim().to_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let alnum_count = trimmed.chars().filter(|c| c.is_alphanumeric()).count();
+    let is_word_tag = alnum_count >= 4
+        && !trimmed
+            .chars()
+            .any(|c| matches!(c, ';' | '<' | '>' | '^' | '=' | '~'));
+
     let mut out = String::with_capacity(trimmed.len());
     let mut prev_underscore = false;
+
     for ch in trimmed.chars() {
-        if ch.is_alphanumeric() || ch == '(' || ch == ')' || ch == ':' {
+        if ch.is_alphanumeric()
+            || matches!(
+                ch,
+                '(' | ')' | ':' | ';' | '<' | '>' | '^' | '=' | '+' | '/' | '\'' | '!' | '?' | '~' | '@' | '.'
+            )
+        {
             out.push(ch);
             prev_underscore = false;
-        } else if (ch == ' ' || ch == '_' || ch == '-') && !prev_underscore && !out.is_empty() {
+        } else if ch == '-' && !is_word_tag {
+            out.push('-');
+            prev_underscore = false;
+        } else if ch == '_' && !is_word_tag {
+            out.push('_');
+        } else if (ch.is_whitespace() || ch == '_' || ch == '-') && !prev_underscore && !out.is_empty() {
             out.push('_');
             prev_underscore = true;
         }
     }
-    while out.ends_with('_') {
-        out.pop();
+
+    if is_word_tag {
+        while out.ends_with('_') {
+            out.pop();
+        }
     }
     out
 }
 
 pub fn ensure_tag(conn: &Connection, name: &str, category: &str) -> Result<i64> {
     let clean = normalize_tag_name(name);
+    if clean.is_empty() {
+        anyhow::bail!("Normalized tag name cannot be empty");
+    }
     conn.execute(
         "INSERT INTO tags (name, category) VALUES (?1, ?2)
-         ON CONFLICT(name) DO NOTHING",
+         ON CONFLICT(name) DO UPDATE SET
+            category = CASE
+                WHEN tags.category = 'general' AND excluded.category != 'general'
+                THEN excluded.category
+                ELSE tags.category
+            END",
         params![clean, category],
     )?;
     let id: i64 = conn.query_row("SELECT id FROM tags WHERE name = ?1", params![clean], |r| {
@@ -1212,5 +1244,31 @@ mod tests {
         let old_stored = r"D:\OldPortableDrive\TagAll\data\thumbnails\abcdef0123456789abcdef01_640.webp";
         let resolved = resolve_thumbnail_path(old_stored, &new_thumbs);
         assert_eq!(std::path::PathBuf::from(resolved), expected_thumb);
+    }
+
+    #[test]
+    fn test_emoticon_tags_preserved_and_category_upgraded() -> Result<()> {
+        assert_eq!(normalize_tag_name(":d"), ":d");
+        assert_eq!(normalize_tag_name(";d"), ";d");
+        assert_eq!(normalize_tag_name("^_^"), "^_^");
+        assert_eq!(normalize_tag_name(">_<"), ">_<");
+        assert_eq!(normalize_tag_name("o-o"), "o-o");
+        assert_eq!(normalize_tag_name("Long-Hair"), "long_hair");
+        assert_eq!(
+            normalize_tag_name("fern_(sousou_no_frieren)"),
+            "fern_(sousou_no_frieren)"
+        );
+
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        let id1 = ensure_tag(&conn, "beatrix_(granblue_fantasy)", "general")?;
+        let id2 = ensure_tag(&conn, "beatrix_(granblue_fantasy)", "character")?;
+        assert_eq!(id1, id2);
+        let cat: String =
+            conn.query_row("SELECT category FROM tags WHERE id = ?1", params![id1], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(cat, "character");
+        Ok(())
     }
 }

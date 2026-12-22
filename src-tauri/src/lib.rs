@@ -96,6 +96,80 @@ pub fn run() {
             // Background ONNX DirectML Auto-Tagging worker
             spawn_background_worker(app.handle().clone(), Arc::clone(&shared_state));
 
+            // One-time cleanup of mutilated 0/1-char emoticon tags (;d -> d, ^_^ -> "") & category sync from selected_tags.csv
+            {
+                let state_for_tag_fix = Arc::clone(&shared_state);
+                tauri::async_runtime::spawn(async move {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let already_done = {
+                            let conn = state_for_tag_fix.db.lock();
+                            get_setting(&conn, "tag_vocab_repair_v1")
+                                .ok()
+                                .flatten()
+                                .is_some()
+                        };
+                        if already_done {
+                            return;
+                        }
+                        {
+                            let conn = state_for_tag_fix.db.lock();
+                            // Remove empty or single-char mutilated tags (;d -> d, ;p -> p, <3 -> 3, ^_^ -> "") not confirmed manually
+                            let _ = conn.execute(
+                                "DELETE FROM image_tags
+                                 WHERE source = 'caformer'
+                                   AND status != 'confirmed'
+                                   AND tag_id IN (
+                                       SELECT id FROM tags WHERE name = '' OR name IN ('d', 'p', 'o', '3', 'c', 'q')
+                                   )",
+                                [],
+                            );
+                            let _ = crate::db::prune_orphan_tags(&conn);
+                        }
+
+                        // If CAFormer selected_tags.csv is present, repair any existing tag categories in SQLite
+                        let csv_path = state_for_tag_fix
+                            .current_models_dir()
+                            .join("caformer_b36")
+                            .join("selected_tags.csv");
+                        if csv_path.is_file() {
+                            if let Ok(mut rdr) = csv::Reader::from_path(&csv_path) {
+                                let mut updates: Vec<(String, String)> = Vec::new();
+                                for rec in rdr.records().flatten() {
+                                    let raw_name = rec.get(1).unwrap_or("").trim().to_lowercase().replace(' ', "_");
+                                    let raw_cat = match rec.get(2).unwrap_or("0").trim() {
+                                        "1" | "artist" => "artist",
+                                        "3" | "copyright" => "copyright",
+                                        "4" | "character" => "character",
+                                        "5" | "meta" => "meta",
+                                        "9" | "rating" => "rating",
+                                        _ => continue,
+                                    };
+                                    if !raw_name.is_empty() {
+                                        updates.push((raw_name, raw_cat.to_string()));
+                                    }
+                                }
+                                if !updates.is_empty() {
+                                    let mut conn = state_for_tag_fix.db.lock();
+                                    if let Ok(tx) = conn.transaction() {
+                                        for (tname, tcat) in updates {
+                                            let _ = tx.execute(
+                                                "UPDATE tags SET category = ?1 WHERE name = ?2 AND category != ?1",
+                                                params![tcat, tname],
+                                            );
+                                        }
+                                        let _ = tx.commit();
+                                    }
+                                }
+                            }
+                        }
+
+                        let conn = state_for_tag_fix.db.lock();
+                        let _ = set_setting(&conn, "tag_vocab_repair_v1", "1");
+                    })
+                    .await;
+                });
+            }
+
             // One-time background migration to upgrade already-indexed image palettes and 640px WebP thumbnails
             let state_for_colors = Arc::clone(&shared_state);
             let app_for_colors = app.handle().clone();

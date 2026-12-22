@@ -83,6 +83,7 @@ const Section: React.FC<SectionProps> = ({
 };
 
 interface InspectorRightProps {
+  width?: number;
   detail: ImageDetail | null;
   renameOptions: RenameOptions;
   onDetailUpdated: (updated: ImageDetail | null) => void;
@@ -92,7 +93,121 @@ interface InspectorRightProps {
   onToast: (msg: string) => void;
 }
 
+function getCategoryBadgeClasses(
+  category: string,
+  tier: "confirmed" | "suggestion" | "uncertain"
+): {
+  pill: string;
+  fill: string;
+  dot: string | null;
+} {
+  if (tier === "confirmed") {
+    switch (category) {
+      case "character":
+        return {
+          pill: "bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/35 text-emerald-100",
+          fill: "",
+          dot: "bg-emerald-400",
+        };
+      case "copyright":
+        return {
+          pill: "bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/35 text-purple-100",
+          fill: "",
+          dot: "bg-purple-400",
+        };
+      case "artist":
+        return {
+          pill: "bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-amber-100",
+          fill: "",
+          dot: "bg-amber-400",
+        };
+      case "rating":
+        return {
+          pill: "bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-100",
+          fill: "",
+          dot: "bg-rose-400",
+        };
+      default:
+        return {
+          pill: "bg-indigo-500/18 hover:bg-indigo-500/28 border border-indigo-500/30 text-indigo-100",
+          fill: "",
+          dot: null,
+        };
+    }
+  }
+
+  if (tier === "suggestion") {
+    switch (category) {
+      case "character":
+        return {
+          pill: "bg-emerald-500/[0.08] hover:bg-emerald-500/[0.15] border border-emerald-500/25 text-emerald-100",
+          fill: "bg-emerald-400/[0.14]",
+          dot: "bg-emerald-400",
+        };
+      case "copyright":
+        return {
+          pill: "bg-purple-500/[0.08] hover:bg-purple-500/[0.15] border border-purple-500/25 text-purple-100",
+          fill: "bg-purple-400/[0.14]",
+          dot: "bg-purple-400",
+        };
+      case "artist":
+        return {
+          pill: "bg-amber-500/[0.08] hover:bg-amber-500/[0.15] border border-amber-500/25 text-amber-100",
+          fill: "bg-amber-400/[0.14]",
+          dot: "bg-amber-400",
+        };
+      case "rating":
+        return {
+          pill: "bg-rose-500/[0.08] hover:bg-rose-500/[0.15] border border-rose-500/25 text-rose-100",
+          fill: "bg-rose-400/[0.14]",
+          dot: "bg-rose-400",
+        };
+      case "meta":
+        return {
+          pill: "bg-zinc-500/[0.06] hover:bg-zinc-500/[0.12] border border-white/[0.06] text-zinc-300",
+          fill: "bg-zinc-300/[0.07]",
+          dot: null,
+        };
+      default:
+        return {
+          pill: "bg-white/[0.045] hover:bg-white/[0.09] border border-white/[0.055] text-zinc-100",
+          fill: "bg-white/[0.07]",
+          dot: null,
+        };
+    }
+  }
+
+  // uncertain tier
+  switch (category) {
+    case "character":
+      return {
+        pill: "bg-emerald-500/[0.04] hover:bg-emerald-500/[0.09] border border-emerald-500/15 text-emerald-300/80 hover:text-emerald-200",
+        fill: "bg-emerald-400/[0.09]",
+        dot: "bg-emerald-400/80",
+      };
+    case "copyright":
+      return {
+        pill: "bg-purple-500/[0.04] hover:bg-purple-500/[0.09] border border-purple-500/15 text-purple-300/80 hover:text-purple-200",
+        fill: "bg-purple-400/[0.09]",
+        dot: "bg-purple-400/80",
+      };
+    case "artist":
+      return {
+        pill: "bg-amber-500/[0.04] hover:bg-amber-500/[0.09] border border-amber-500/15 text-amber-300/80 hover:text-amber-200",
+        fill: "bg-amber-400/[0.09]",
+        dot: "bg-amber-400/80",
+      };
+    default:
+      return {
+        pill: "bg-white/[0.02] hover:bg-white/[0.06] border border-white/[0.04] text-zinc-500 hover:text-zinc-300",
+        fill: "bg-white/[0.05]",
+        dot: null,
+      };
+  }
+}
+
 export const InspectorRight: React.FC<InspectorRightProps> = ({
+  width = 340,
   detail,
   renameOptions,
   onDetailUpdated,
@@ -167,7 +282,10 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
 
   if (!detail) {
     return (
-      <aside className="w-80 bg-[#17171a] border-l border-white/[0.06] p-6 flex flex-col items-center justify-center text-center text-xs text-zinc-500 shrink-0 leading-relaxed">
+      <aside
+        style={{ width: `${width}px` }}
+        className="bg-[#17171a] border-l border-white/[0.06] p-6 flex flex-col items-center justify-center text-center text-xs text-zinc-500 shrink-0 leading-relaxed"
+      >
         {t("inspector.empty")}
       </aside>
     );
@@ -258,7 +376,10 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
   const uncertainHiddenCount = Math.max(0, detail.uncertainIdeas.length - 8);
 
   return (
-    <aside className="w-[332px] bg-[#17171a] border-l border-white/[0.06] flex flex-col h-full shrink-0 overflow-y-auto text-xs">
+    <aside
+      style={{ width: `${width}px` }}
+      className="bg-[#17171a] border-l border-white/[0.06] flex flex-col h-full shrink-0 overflow-y-auto text-xs"
+    >
       {/* Header: Filename + Copy Path */}
       <div className="px-4 py-3.5 border-b border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
         <div
@@ -279,6 +400,25 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
           <Copy className="w-3.5 h-3.5" />
         </button>
       </div>
+
+      {detail.tagStatus === "error" && detail.tagError && (
+        <div className="mx-3.5 mt-3 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/25 flex items-start justify-between gap-2">
+          <div className="text-[11px] text-rose-200 break-words leading-snug">
+            {detail.tagError}
+          </div>
+          <button
+            type="button"
+            onClick={async () => {
+              await api.requeueImages([detail.id]);
+              onToast(t("inspector.queuedOne"));
+            }}
+            title={t("inspector.reanalyze")}
+            className="p-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3 h-3" />
+          </button>
+        </div>
+      )}
 
       {/* 1. Tags & Notes */}
       <Section
@@ -308,31 +448,40 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
       >
         {detail.confirmedTags.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
-            {detail.confirmedTags.map((tg) => (
-              <span
-                key={tg.id}
-                className="group inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-indigo-500/15 text-indigo-100 text-[12px] font-mono transition-colors hover:bg-indigo-500/25"
-              >
-                <button
-                  type="button"
-                  onClick={() => onClickTagSearch(tg.name)}
-                  className="cursor-pointer"
+            {detail.confirmedTags.map((tg) => {
+              const style = getCategoryBadgeClasses(tg.category, "confirmed");
+              return (
+                <span
+                  key={tg.id}
+                  title={`${tg.name} · ${tg.category}`}
+                  className={`group inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[12px] font-mono transition-colors ${style.pill}`}
                 >
-                  {tg.name}
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const u = await api.removeImageTag(detail.id, tg.id);
-                    onDetailUpdated(u);
-                  }}
-                  title={t("inspector.removeTag")}
-                  className="opacity-0 group-hover:opacity-100 text-indigo-200/70 hover:text-white cursor-pointer transition-opacity"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
+                  {style.dot && (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${style.dot}`}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onClickTagSearch(tg.name)}
+                    className="cursor-pointer"
+                  >
+                    {tg.name}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const u = await api.removeImageTag(detail.id, tg.id);
+                      onDetailUpdated(u);
+                    }}
+                    title={t("inspector.removeTag")}
+                    className="opacity-0 group-hover:opacity-100 text-current/70 hover:text-white cursor-pointer transition-opacity"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         )}
 
@@ -367,10 +516,27 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
                     key={s.name}
                     type="button"
                     onClick={() => handleAddTag(s.name)}
-                    className="w-full px-2.5 py-1 text-left text-[11px] font-mono text-zinc-200 hover:bg-white/[0.06] flex justify-between cursor-pointer"
+                    className="w-full px-2.5 py-1 text-left text-[11px] font-mono text-zinc-200 hover:bg-white/[0.06] flex justify-between items-center cursor-pointer"
                   >
-                    <span>{s.name}</span>
-                    <span className="text-zinc-500">{s.count}</span>
+                    <span className="flex items-center gap-1.5 truncate">
+                      <span
+                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                          s.category === "character"
+                            ? "bg-emerald-400"
+                            : s.category === "copyright"
+                            ? "bg-purple-400"
+                            : s.category === "artist"
+                            ? "bg-amber-400"
+                            : s.category === "rating"
+                            ? "bg-rose-400"
+                            : s.category === "meta"
+                            ? "bg-zinc-500"
+                            : "bg-sky-400"
+                        }`}
+                      />
+                      <span className="truncate">{s.name}</span>
+                    </span>
+                    <span className="text-zinc-500 ml-2">{s.count}</span>
                   </button>
                 ))}
               </div>
@@ -411,49 +577,67 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
             </div>
           ) : (
             <div className="flex flex-wrap gap-1.5">
-              {detail.searchableSuggestions.map((tg) => (
-                <span
-                  key={tg.id}
-                  title={`${tg.source} · ${Math.round(tg.confidence * 100)}%`}
-                  className="group inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-white/[0.07] hover:bg-white/[0.11] text-zinc-100 text-[12px] font-medium font-mono transition-colors"
-                >
-                  <button
-                    type="button"
-                    onClick={() => onClickTagSearch(tg.name)}
-                    className="cursor-pointer"
+              {detail.searchableSuggestions.map((tg) => {
+                const style = getCategoryBadgeClasses(tg.category, "suggestion");
+                const pct = Math.max(
+                  0,
+                  Math.min(100, Math.round(tg.confidence * 100))
+                );
+                return (
+                  <span
+                    key={tg.id}
+                    title={`${tg.name} · ${tg.category} · ${(
+                      tg.confidence * 100
+                    ).toFixed(1)}% (${tg.source})`}
+                    className={`relative overflow-hidden group inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[12px] font-medium font-mono transition-colors ${style.pill}`}
                   >
-                    {tg.name}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const u = await api.promoteSuggestionTag(
-                        detail.id,
-                        tg.id
-                      );
-                      onDetailUpdated(u);
-                    }}
-                    title={t("inspector.promote")}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-emerald-300 font-bold cursor-pointer transition-opacity"
-                  >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const u = await api.dismissSuggestionTag(
-                        detail.id,
-                        tg.id
-                      );
-                      onDetailUpdated(u);
-                    }}
-                    title={t("inspector.dismiss")}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-rose-400 cursor-pointer transition-opacity"
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
+                    <span
+                      style={{ width: `${pct}%` }}
+                      className={`pointer-events-none absolute inset-y-0 left-0 ${style.fill}`}
+                    />
+                    {style.dot && (
+                      <span
+                        className={`relative z-10 w-1.5 h-1.5 rounded-full shrink-0 ${style.dot}`}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onClickTagSearch(tg.name)}
+                      className="relative z-10 cursor-pointer"
+                    >
+                      {tg.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const u = await api.promoteSuggestionTag(
+                          detail.id,
+                          tg.id
+                        );
+                        onDetailUpdated(u);
+                      }}
+                      title={t("inspector.promote")}
+                      className="relative z-10 opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-emerald-300 font-bold cursor-pointer transition-opacity"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const u = await api.dismissSuggestionTag(
+                          detail.id,
+                          tg.id
+                        );
+                        onDetailUpdated(u);
+                      }}
+                      title={t("inspector.dismiss")}
+                      className="relative z-10 opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-rose-400 cursor-pointer transition-opacity"
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>
@@ -464,43 +648,67 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
               {t("inspector.uncertainIdeas")}
             </div>
             <div className="flex flex-wrap gap-1">
-              {uncertainVisible.map((tg) => (
-                <span
-                  key={tg.id}
-                  title={`${tg.source} · ${Math.round(tg.confidence * 100)}%`}
-                  className="group inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-transparent hover:bg-white/[0.04] text-zinc-500 hover:text-zinc-300 text-[11px] font-mono transition-colors"
-                >
-                  <span>{tg.name}</span>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const u = await api.promoteSuggestionTag(
-                        detail.id,
-                        tg.id
-                      );
-                      onDetailUpdated(u);
-                    }}
-                    title={t("inspector.promote")}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-emerald-300 font-bold cursor-pointer transition-opacity"
+              {uncertainVisible.map((tg) => {
+                const style = getCategoryBadgeClasses(tg.category, "uncertain");
+                const pct = Math.max(
+                  0,
+                  Math.min(100, Math.round(tg.confidence * 100))
+                );
+                return (
+                  <span
+                    key={tg.id}
+                    title={`${tg.name} · ${tg.category} · ${(
+                      tg.confidence * 100
+                    ).toFixed(1)}% (${tg.source})`}
+                    className={`relative overflow-hidden group inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono transition-colors ${style.pill}`}
                   >
-                    +
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const u = await api.dismissSuggestionTag(
-                        detail.id,
-                        tg.id
-                      );
-                      onDetailUpdated(u);
-                    }}
-                    title={t("inspector.dismiss")}
-                    className="opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 cursor-pointer transition-opacity"
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
+                    <span
+                      style={{ width: `${pct}%` }}
+                      className={`pointer-events-none absolute inset-y-0 left-0 ${style.fill}`}
+                    />
+                    {style.dot && (
+                      <span
+                        className={`relative z-10 w-1.5 h-1.5 rounded-full shrink-0 ${style.dot}`}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onClickTagSearch(tg.name)}
+                      className="relative z-10 cursor-pointer"
+                    >
+                      {tg.name}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const u = await api.promoteSuggestionTag(
+                          detail.id,
+                          tg.id
+                        );
+                        onDetailUpdated(u);
+                      }}
+                      title={t("inspector.promote")}
+                      className="relative z-10 opacity-0 group-hover:opacity-100 text-zinc-400 hover:text-emerald-300 font-bold cursor-pointer transition-opacity"
+                    >
+                      +
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const u = await api.dismissSuggestionTag(
+                          detail.id,
+                          tg.id
+                        );
+                        onDetailUpdated(u);
+                      }}
+                      title={t("inspector.dismiss")}
+                      className="relative z-10 opacity-0 group-hover:opacity-100 text-zinc-500 hover:text-rose-400 cursor-pointer transition-opacity"
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
             </div>
             {uncertainHiddenCount > 0 && (
               <button
