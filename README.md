@@ -8,6 +8,10 @@
 
 Local AI image tagger, hybrid search engine (tags, OCR & semantic meaning), and smart Booru-style renamer built with **native Rust + Tauri v2** and **ONNX Runtime (DirectML GPU)**.
 
+<p align="center">
+  <img alt="TagAll Desktop App Preview" src="./docs/app-preview.jpg" width="100%" />
+</p>
+
 ## Features
 
 - **100% Local & Private**: Runs locally via ONNX Runtime (`ort` v2 with `DirectML` GPU acceleration for DirectX 12 GPUs such as NVIDIA RTX (4GB VRAM) and automatic CPU fallback). Images never leave your PC.

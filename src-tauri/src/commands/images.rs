@@ -1,4 +1,6 @@
-use crate::db::{get_image_detail, get_queue_stats, sync_image_fts, ImageDetail, QueueStats};
+use crate::db::{
+    get_image_detail, get_queue_stats, prune_orphan_tags, sync_image_fts, ImageDetail, QueueStats,
+};
 use crate::indexer::media::regenerate_media_extras;
 use crate::state::SharedState;
 use rusqlite::params;
@@ -401,8 +403,10 @@ pub async fn trash_images(
                 let conn = state_clone.db.lock();
                 for &id in &trashed_ids {
                     let _ = conn.execute("DELETE FROM images_fts WHERE rowid = ?1", params![id]);
+                    let _ = conn.execute("DELETE FROM image_tags WHERE image_id = ?1", params![id]);
                     let _ = conn.execute("DELETE FROM images WHERE id = ?1", params![id]);
                 }
+                let _ = prune_orphan_tags(&conn);
             }
             let mut v = state_clone.vector_index.write();
             for &id in &trashed_ids {

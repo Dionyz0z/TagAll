@@ -578,6 +578,19 @@ pub fn get_image_detail(conn: &Connection, image_id: i64) -> Result<Option<Image
     }))
 }
 
+pub fn prune_orphan_tags(conn: &Connection) -> Result<usize> {
+    let deleted = conn.execute(
+        "DELETE FROM tags
+         WHERE NOT EXISTS (
+             SELECT 1 FROM image_tags it
+             JOIN images i ON i.id = it.image_id
+             WHERE it.tag_id = tags.id
+         )",
+        [],
+    )?;
+    Ok(deleted)
+}
+
 pub fn list_top_tags(conn: &Connection, prefix: Option<&str>, limit: usize) -> Result<Vec<TagCount>> {
     let mut out = Vec::new();
     if let Some(p) = prefix.filter(|s| !s.trim().is_empty()) {
@@ -585,9 +598,11 @@ pub fn list_top_tags(conn: &Connection, prefix: Option<&str>, limit: usize) -> R
         let mut stmt = conn.prepare(
             "SELECT t.name, t.category, COUNT(it.image_id) as cnt
              FROM tags t
-             LEFT JOIN image_tags it ON it.tag_id = t.id AND it.status IN ('confirmed', 'searchable_suggestion')
+             JOIN image_tags it ON it.tag_id = t.id AND it.status IN ('confirmed', 'searchable_suggestion')
+             JOIN images i ON i.id = it.image_id
              WHERE t.name LIKE ?1
              GROUP BY t.id
+             HAVING cnt > 0
              ORDER BY cnt DESC, t.name ASC
              LIMIT ?2",
         )?;
@@ -606,6 +621,7 @@ pub fn list_top_tags(conn: &Connection, prefix: Option<&str>, limit: usize) -> R
             "SELECT t.name, t.category, COUNT(it.image_id) as cnt
              FROM tags t
              JOIN image_tags it ON it.tag_id = t.id AND it.status IN ('confirmed', 'searchable_suggestion')
+             JOIN images i ON i.id = it.image_id
              GROUP BY t.id
              HAVING cnt > 0
              ORDER BY cnt DESC, t.name ASC
@@ -1125,6 +1141,43 @@ mod tests {
         assert_eq!(res.len(), 2);
         assert_eq!(res[0].id, 2);
         assert_eq!(res[1].id, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn test_removing_folder_clears_top_tags_and_orphans() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (path) VALUES ('C:\\Test')", [])?;
+        let fid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256, tag_status)
+             VALUES (1, ?1, 'C:\\Test\\1.png', '1.png', '1.png', 'sha1', 'done')",
+            params![fid],
+        )?;
+        let t1 = ensure_tag(&conn, "1girl", "general")?;
+        let t2 = ensure_tag(&conn, "solo", "general")?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'searchable_suggestion', 'caformer', 0.9)",
+            params![t1],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'confirmed', 'manual', 1.0)",
+            params![t2],
+        )?;
+
+        assert_eq!(list_top_tags(&conn, None, 80)?.len(), 2);
+        assert_eq!(list_top_tags(&conn, Some("1g"), 80)?.len(), 1);
+
+        conn.execute("DELETE FROM images_fts WHERE rowid = 1", [])?;
+        conn.execute("DELETE FROM folders WHERE id = ?1", params![fid])?;
+        prune_orphan_tags(&conn)?;
+
+        assert!(list_top_tags(&conn, None, 80)?.is_empty());
+        assert!(list_top_tags(&conn, Some("1g"), 80)?.is_empty());
+        assert_eq!(get_queue_stats(&conn)?.done, 0);
         Ok(())
     }
 }

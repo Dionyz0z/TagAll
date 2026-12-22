@@ -1,7 +1,7 @@
 pub mod media;
 pub mod watcher;
 
-use crate::db::{sync_image_fts, vector_index::VectorIndex};
+use crate::db::{prune_orphan_tags, sync_image_fts, vector_index::VectorIndex};
 use crate::indexer::media::{inspect_and_prepare_media, is_supported_image};
 use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
@@ -275,7 +275,11 @@ where
         }
         for &id in &to_remove {
             let _ = conn.execute("DELETE FROM images_fts WHERE rowid = ?1", params![id]);
+            let _ = conn.execute("DELETE FROM image_tags WHERE image_id = ?1", params![id]);
             let _ = conn.execute("DELETE FROM images WHERE id = ?1", params![id]);
+        }
+        if !to_remove.is_empty() {
+            let _ = prune_orphan_tags(&conn);
         }
         to_remove
     };

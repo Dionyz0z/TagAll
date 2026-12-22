@@ -556,9 +556,32 @@ export const App: React.FC = () => {
             }
           }}
           onRemoveFolder={async (fid) => {
-            const next = await api.removeFolder(fid);
-            setFolders(next);
-            if (activeFolderId === fid) setActiveFolderId(null);
+            const removedImageIds = new Set(
+              images.filter((img) => img.folderId === fid).map((img) => img.id)
+            );
+            await api.removeFolder(fid);
+            if (activeFolderId === fid) {
+              setActiveFolderId(null);
+            }
+            if (
+              (activeDetail && activeDetail.folderId === fid) ||
+              (activeImageId !== null && removedImageIds.has(activeImageId))
+            ) {
+              setActiveImageId(null);
+              setActiveDetail(null);
+              if (viewMode === "canvas") setViewMode("grid");
+            }
+            if (removedImageIds.size > 0) {
+              setSelectedIds((prev) => {
+                const next = new Set(prev);
+                for (const id of removedImageIds) next.delete(id);
+                return next;
+              });
+              if (similarAnchor && removedImageIds.has(similarAnchor.id)) {
+                setSimilarAnchor(null);
+              }
+            }
+            await refreshSidebarMeta();
             await runSearch();
           }}
           onUpdateFolder={async (fid, autoTag, autoRename, tpl) => {

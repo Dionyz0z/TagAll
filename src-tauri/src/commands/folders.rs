@@ -1,4 +1,4 @@
-use crate::db::{list_folders, FolderRecord};
+use crate::db::{list_folders, prune_orphan_tags, FolderRecord};
 use crate::indexer::{scan_folder_with_progress, ScanSummary};
 use crate::state::SharedState;
 use rusqlite::params;
@@ -118,8 +118,9 @@ pub fn remove_watched_folder(
     state: State<'_, Arc<SharedState>>,
     folder_id: i64,
 ) -> Result<Vec<FolderRecord>, String> {
-    let (folder_path, removed_ids): (Option<String>, Vec<i64>) = {
+    let (folder_path, removed_ids, candidate_thumbs): (Option<String>, Vec<i64>, Vec<String>) = {
         let conn = state.db.lock();
+        let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
         let fpath: Option<String> = conn
             .query_row(
                 "SELECT path FROM folders WHERE id = ?1",
@@ -129,23 +130,54 @@ pub fn remove_watched_folder(
             .ok();
 
         let mut stmt = conn
-            .prepare("SELECT id FROM images WHERE folder_id = ?1")
+            .prepare("SELECT id, thumbnail_path FROM images WHERE folder_id = ?1")
             .map_err(|e| e.to_string())?;
-        let ids: Vec<i64> = stmt
-            .query_map(params![folder_id], |r| r.get(0))
+        let rows: Vec<(i64, String)> = stmt
+            .query_map(params![folder_id], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(|e| e.to_string())?
             .flatten()
             .collect();
 
+        let mut ids = Vec::with_capacity(rows.len());
+        let mut thumbs = Vec::with_capacity(rows.len());
+        for (id, tp) in rows {
+            ids.push(id);
+            if !tp.is_empty() {
+                thumbs.push(tp);
+            }
+        }
+
         for &id in &ids {
             let _ = conn.execute("DELETE FROM images_fts WHERE rowid = ?1", params![id]);
+            let _ = conn.execute("DELETE FROM image_tags WHERE image_id = ?1", params![id]);
         }
+        conn.execute("DELETE FROM images WHERE folder_id = ?1", params![folder_id])
+            .map_err(|e| e.to_string())?;
         conn.execute("DELETE FROM folders WHERE id = ?1", params![folder_id])
             .map_err(|e| e.to_string())?;
+        let _ = prune_orphan_tags(&conn);
 
-        (fpath, ids)
+        // Only delete thumbnail files not referenced by any remaining folder's duplicate image
+        let mut unreferenced_thumbs = Vec::new();
+        for tp in thumbs {
+            let still_used: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM images WHERE thumbnail_path = ?1",
+                    params![tp],
+                    |r| r.get(0),
+                )
+                .unwrap_or(0);
+            if still_used == 0 {
+                unreferenced_thumbs.push(tp);
+            }
+        }
+
+        (fpath, ids, unreferenced_thumbs)
     };
 
+    for tp in candidate_thumbs {
+        let _ = std::fs::remove_file(tp);
+    }
     if let Some(p) = folder_path {
         state.watcher.unwatch_folder(std::path::Path::new(&p));
     }
