@@ -14,7 +14,9 @@ Local AI image tagger, hybrid search engine (tags, OCR & semantic meaning), and 
 
 ## Features
 
-- **100% Local & Private**: Runs locally via ONNX Runtime (`ort` v2 with `DirectML` GPU acceleration for DirectX 12 GPUs such as NVIDIA RTX (4GB VRAM) and automatic CPU fallback). Images never leave your PC.
+- **100% Local & Private**: Runs locally via ONNX Runtime (`ort` v2 with `DirectML` GPU acceleration for DirectX 12 GPUs 
+Windows 10/11 · GPU-accelerated on NVIDIA, AMD & Intel (DirectML, no CUDA/ROCm required) · 4 GB+ VRAM (6–8 GB recommended) + automatic CPU fallback. 
+Images never leave your PC!
 - **Manual-First Tagging**: Adding a folder indexes files, dimensions, thumbnails, and color palettes immediately without starting unwanted AI tagging. Tag a single image, your selection, or the current view on demand — with a live Stop button for the queue.
 - **3 Modular Local AI Pipelines**:
   1. **CAFormer B36 (`caformer_b36.dbv4-full`)**: 12,476 Danbooru v4 tags in `snake_case` (characters, outfits, traits, NSFW rating).
@@ -32,6 +34,14 @@ Local AI image tagger, hybrid search engine (tags, OCR & semantic meaning), and 
   - Every rename batch is recorded with a `batch_id` for 1-click rollback.
 - **Settings, Library Reset & Languages**: Unified Settings modal (**General**, **AI Models**, **Tagging**, **Library**) with safe **Clear database** reset (leaves downloaded ONNX models untouched) and **English (default)** / **German (`Deutsch`)** interface languages.
 - **In-Place Folder Watching & Automated Releases**: Keeps files in your existing folders with SHA-256 move/rename tracking and live filesystem watching; ships a GitHub Actions release workflow (`.github/workflows/release.yml`) that builds Windows `.exe` / `.msi` installers on `v*` tags.
+
+> [!NOTE]
+> **Windows SmartScreen & Antivirus False Positives**
+>
+> The prebuilt `.exe` is **not code-signed**, as code-signing certificates are expensive for independent open-source projects. Because of this, Windows SmartScreen or certain antivirus tools may flag the executable as unrecognized or report a false positive.
+>
+> - **Windows SmartScreen:** Click **More info** → **Run anyway**.
+> - **Transparency:** If you prefer not to run prebuilt binaries, feel free to inspect the source code and build it yourself.
 
 ## Development & Tests
 
