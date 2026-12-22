@@ -1,4 +1,10 @@
-# TagAll
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./tagall-logo/banner-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./tagall-logo/banner-light.png" />
+    <img alt="TagAll — Local AI image tagger, hybrid search & Booru-style renamer" src="./tagall-logo/banner-dark.png" width="100%" />
+  </picture>
+</p>
 
 Local AI image tagger, hybrid search engine (tags, OCR & semantic meaning), and smart Booru-style renamer built with **native Rust + Tauri v2** and **ONNX Runtime (DirectML GPU)**.
 

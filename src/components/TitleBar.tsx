@@ -53,9 +53,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({ subtitle }) => {
         onMouseDown={handleDragMouseDown}
         className="flex-1 h-full px-3 flex items-center gap-2 min-w-0 cursor-default"
       >
-        <div className="w-4 h-4 rounded bg-indigo-500/25 flex items-center justify-center text-indigo-300 font-bold text-[10px] pointer-events-none">
-          #
-        </div>
+        <img
+          src="/icon-64.png"
+          alt=""
+          draggable={false}
+          className="w-[18px] h-[18px] rounded-[4px] pointer-events-none select-none shrink-0"
+        />
         <span className="text-xs font-semibold text-zinc-200 tracking-tight pointer-events-none">
           {t("app.name")}
         </span>
