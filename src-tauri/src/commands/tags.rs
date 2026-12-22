@@ -1,6 +1,5 @@
 use crate::db::{
-    ensure_tag, get_image_detail, list_top_tags, normalize_tag_name, sync_image_fts, ImageDetail,
-    TagCount,
+    ensure_tag, list_top_tags, normalize_tag_name, sync_image_fts, ImageDetail, TagCount,
 };
 use crate::state::SharedState;
 use rusqlite::params;
@@ -32,7 +31,7 @@ pub fn add_manual_tag(
     .map_err(|e| e.to_string())?;
 
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -65,7 +64,7 @@ pub fn remove_image_tag(
     }
 
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -81,7 +80,7 @@ pub fn promote_suggestion_tag(
     )
     .map_err(|e| e.to_string())?;
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -97,7 +96,7 @@ pub fn dismiss_suggestion_tag(
     )
     .map_err(|e| e.to_string())?;
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -113,7 +112,7 @@ pub fn promote_all_searchable_suggestions(
     )
     .map_err(|e| e.to_string())?;
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]

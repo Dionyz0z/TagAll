@@ -1,4 +1,4 @@
-use crate::db::{list_folders, prune_orphan_tags, FolderRecord};
+use crate::db::{list_folders, prune_orphan_tags, resolve_thumbnail_path, FolderRecord};
 use crate::indexer::{scan_folder_with_progress, ScanSummary};
 use crate::state::SharedState;
 use rusqlite::params;
@@ -176,7 +176,8 @@ pub fn remove_watched_folder(
     };
 
     for tp in candidate_thumbs {
-        let _ = std::fs::remove_file(tp);
+        let resolved_tp = resolve_thumbnail_path(&tp, &state.thumb_dir);
+        let _ = std::fs::remove_file(resolved_tp);
     }
     if let Some(p) = folder_path {
         state.watcher.unwatch_folder(std::path::Path::new(&p));

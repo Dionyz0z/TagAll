@@ -1,7 +1,7 @@
 pub mod media;
 pub mod watcher;
 
-use crate::db::{prune_orphan_tags, sync_image_fts, vector_index::VectorIndex};
+use crate::db::{prune_orphan_tags, resolve_thumbnail_path, sync_image_fts, vector_index::VectorIndex};
 use crate::indexer::media::{inspect_and_prepare_media, is_supported_image};
 use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
@@ -63,10 +63,17 @@ pub fn index_single_file(
             )
             .optional()?;
         if let Some((id, existing_size, thumb_p)) = existing {
+            let resolved_tp = resolve_thumbnail_path(&thumb_p, thumb_dir);
             if existing_size == disk_size
-                && thumb_p.ends_with(".webp")
-                && Path::new(&thumb_p).is_file()
+                && resolved_tp.ends_with(".webp")
+                && Path::new(&resolved_tp).is_file()
             {
+                if resolved_tp != thumb_p {
+                    let _ = conn.execute(
+                        "UPDATE images SET thumbnail_path = ?1 WHERE id = ?2",
+                        params![resolved_tp, id],
+                    );
+                }
                 return Ok(Some((id, false)));
             }
         }

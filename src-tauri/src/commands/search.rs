@@ -1,6 +1,6 @@
 use crate::db::{
-    count_missing_embeddings, list_smart_views, search_images, vector_index::encode_f32_blob,
-    SearchParams, SearchResponse, SmartView,
+    count_missing_embeddings, list_smart_views, resolve_thumbnail_path, search_images,
+    vector_index::encode_f32_blob, SearchParams, SearchResponse, SmartView,
 };
 use crate::state::SharedState;
 use rusqlite::params;
@@ -62,8 +62,11 @@ pub async fn query_images(
     }
 
     let conn = state.db.lock();
-    let images =
+    let mut images =
         search_images(&conn, &params, semantic_hits.as_deref()).map_err(|e| e.to_string())?;
+    for img in &mut images {
+        img.thumbnail_path = resolve_thumbnail_path(&img.thumbnail_path, &state.thumb_dir);
+    }
     let missing_embeddings = if params.semantic {
         count_missing_embeddings(&conn, &params).unwrap_or(0)
     } else {
@@ -208,8 +211,11 @@ pub async fn find_similar_images(
     };
 
     let conn = state.db.lock();
-    let images =
+    let mut images =
         search_images(&conn, &search_params, Some(&filtered_hits)).map_err(|e| e.to_string())?;
+    for img in &mut images {
+        img.thumbnail_path = resolve_thumbnail_path(&img.thumbnail_path, &state.thumb_dir);
+    }
     let missing_embeddings = count_missing_embeddings(&conn, &search_params).unwrap_or(0);
 
     Ok(SearchResponse {

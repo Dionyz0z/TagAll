@@ -395,6 +395,20 @@ pub fn sync_image_fts(conn: &Connection, image_id: i64) -> Result<()> {
     Ok(())
 }
 
+pub fn resolve_thumbnail_path(stored: &str, thumb_dir: &Path) -> String {
+    let trimmed = stored.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(fname) = trimmed.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()) {
+        let candidate = thumb_dir.join(fname);
+        if candidate.is_file() || !Path::new(trimmed).is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+    trimmed.to_string()
+}
+
 pub fn list_folders(conn: &Connection) -> Result<Vec<FolderRecord>> {
     let mut stmt = conn.prepare(
         "SELECT f.id, f.path, f.auto_tag, f.auto_rename, f.rename_template, f.enabled,
@@ -1179,5 +1193,24 @@ mod tests {
         assert!(list_top_tags(&conn, Some("1g"), 80)?.is_empty());
         assert_eq!(get_queue_stats(&conn)?.done, 0);
         Ok(())
+    }
+
+    #[test]
+    fn test_portable_marker_and_relocated_thumbnail_resolution() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(crate::detect_portable_data_dir_from(tmp.path()).is_none());
+
+        std::fs::write(tmp.path().join("portable.txt"), b"").unwrap();
+        let data_dir = crate::detect_portable_data_dir_from(tmp.path()).unwrap();
+        assert_eq!(data_dir, tmp.path().join("data"));
+
+        let new_thumbs = data_dir.join("thumbnails");
+        std::fs::create_dir_all(&new_thumbs).unwrap();
+        let expected_thumb = new_thumbs.join("abcdef0123456789abcdef01_640.webp");
+        std::fs::write(&expected_thumb, b"RIFF....WEBP").unwrap();
+
+        let old_stored = r"D:\OldPortableDrive\TagAll\data\thumbnails\abcdef0123456789abcdef01_640.webp";
+        let resolved = resolve_thumbnail_path(old_stored, &new_thumbs);
+        assert_eq!(std::path::PathBuf::from(resolved), expected_thumb);
     }
 }

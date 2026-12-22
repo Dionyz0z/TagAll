@@ -1,5 +1,8 @@
 use crate::ai::{model_manager::ModelId, AiRuntime};
-use crate::db::{get_setting, open_db, vector_index::VectorIndex};
+use crate::db::{
+    get_image_detail, get_setting, open_db, resolve_thumbnail_path, vector_index::VectorIndex,
+    ImageDetail,
+};
 use crate::indexer::watcher::FolderWatcher;
 use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
@@ -79,5 +82,17 @@ impl SharedState {
     pub fn has_any_installed_model(&self) -> bool {
         let root = self.current_models_dir();
         ModelId::all().iter().any(|m| m.is_installed(&root))
+    }
+
+    pub fn get_image_detail_resolved(
+        &self,
+        conn: &Connection,
+        image_id: i64,
+    ) -> Result<Option<ImageDetail>, String> {
+        let mut detail = get_image_detail(conn, image_id).map_err(|e| e.to_string())?;
+        if let Some(ref mut d) = detail {
+            d.thumbnail_path = resolve_thumbnail_path(&d.thumbnail_path, &self.thumb_dir);
+        }
+        Ok(detail)
     }
 }

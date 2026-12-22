@@ -42,7 +42,11 @@ pub fn set_custom_models_dir(
     std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
     {
         let conn = state.db.lock();
-        set_setting(&conn, "models_dir", &path).map_err(|e| e.to_string())?;
+        if target == state.default_models_dir {
+            let _ = conn.execute("DELETE FROM app_settings WHERE key = 'models_dir'", []);
+        } else {
+            set_setting(&conn, "models_dir", &path).map_err(|e| e.to_string())?;
+        }
     }
     {
         let mut ai = state.ai.lock();

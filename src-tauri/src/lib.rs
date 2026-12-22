@@ -17,15 +17,44 @@ use std::sync::{atomic::Ordering, Arc};
 use tauri::{Emitter, Manager};
 use tokio::sync::mpsc::unbounded_channel;
 
+pub fn detect_portable_data_dir_from(exe_dir: &Path) -> Option<PathBuf> {
+    let has_marker =
+        exe_dir.join("portable.txt").is_file() || exe_dir.join(".portable").is_file();
+    if has_marker {
+        Some(exe_dir.join("data"))
+    } else {
+        None
+    }
+}
+
+pub fn detect_portable_data_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    detect_portable_data_dir_from(exe_dir)
+}
+
 pub fn run() {
+    let portable_data_dir = detect_portable_data_dir();
+    if let Some(ref data_dir) = portable_data_dir {
+        let webview_dir = data_dir.join("webview");
+        let _ = std::fs::create_dir_all(&webview_dir);
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+            // SAFETY: executed on the main thread before any background threads or WebView2 start.
+            unsafe {
+                std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &webview_dir);
+            }
+        }
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
-            let app_data_dir = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| PathBuf::from("./tagall_data"));
+        .setup(move |app| {
+            let app_data_dir = portable_data_dir.clone().unwrap_or_else(|| {
+                app.path()
+                    .app_data_dir()
+                    .unwrap_or_else(|_| PathBuf::from("./tagall_data"))
+            });
 
             let (watch_tx, mut watch_rx) = unbounded_channel::<PathBuf>();
             let shared_state = SharedState::initialize(app_data_dir, watch_tx)?;

@@ -1,5 +1,6 @@
 use crate::db::{
-    get_image_detail, get_queue_stats, prune_orphan_tags, sync_image_fts, ImageDetail, QueueStats,
+    get_queue_stats, prune_orphan_tags, resolve_thumbnail_path, sync_image_fts, ImageDetail,
+    QueueStats,
 };
 use crate::indexer::media::regenerate_media_extras;
 use crate::state::SharedState;
@@ -14,7 +15,7 @@ pub fn get_image_details(
     image_id: i64,
 ) -> Result<Option<ImageDetail>, String> {
     let conn = state.db.lock();
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -36,7 +37,7 @@ pub fn update_image_metadata(
     )
     .map_err(|e| e.to_string())?;
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -112,7 +113,7 @@ pub fn clear_image_ocr(
     )
     .map_err(|e| e.to_string())?;
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -154,7 +155,7 @@ pub fn delete_ocr_block(
     }
 
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -205,7 +206,7 @@ pub fn clear_auto_tags(
         sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
     }
     let conn = state.db.lock();
-    get_image_detail(&conn, image_id).map_err(|e| e.to_string())
+    state.get_image_detail_resolved(&conn, image_id)
 }
 
 #[tauri::command]
@@ -393,7 +394,8 @@ pub async fn trash_images(
                 })?;
             }
             if !thumb_path.is_empty() {
-                let _ = std::fs::remove_file(&thumb_path);
+                let resolved_tp = resolve_thumbnail_path(&thumb_path, &state_clone.thumb_dir);
+                let _ = std::fs::remove_file(&resolved_tp);
             }
             trashed_ids.push(id);
         }

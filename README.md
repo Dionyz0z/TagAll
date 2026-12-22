@@ -33,7 +33,7 @@ Images never leave your PC!
   - Automatic redundant sub-tag removal (e.g. keeps `sharp_teeth`, drops redundant `teeth`) and optional character-tag exclusion.
   - Every rename batch is recorded with a `batch_id` for 1-click rollback.
 - **Settings, Library Reset & Languages**: Unified Settings modal (**General**, **AI Models**, **Tagging**, **Library**) with safe **Clear database** reset (leaves downloaded ONNX models untouched) and **English (default)** / **German (`Deutsch`)** interface languages.
-- **In-Place Folder Watching & Automated Releases**: Keeps files in your existing folders with SHA-256 move/rename tracking and live filesystem watching; ships a GitHub Actions release workflow (`.github/workflows/release.yml`) that builds Windows `.exe` / `.msi` installers on `v*` tags.
+- **In-Place Folder Watching, Portable `.zip` & Automated Releases**: Keeps files in your existing folders with SHA-256 move/rename tracking and live filesystem watching; supports a 100% standalone **Portable Mode** (place `portable.txt` next to `TagAll.exe` — included in the `*-portable.zip` release — to store database, thumbnails, AI models, and WebView2 profile locally inside `./data/` with zero OS footprint); ships a GitHub Actions release workflow (`.github/workflows/release.yml`) that builds Windows `.exe`, `.msi`, and `*-portable.zip` releases automatically.
 
 > [!NOTE]
 > **Windows SmartScreen & Antivirus False Positives**
