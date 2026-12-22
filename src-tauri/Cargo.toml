@@ -3,6 +3,7 @@ name = "tag-all"
 version = "0.1.0"
 description = "TagAll - Local AI Image Tagger, Semantic Search, OCR & Smart Renamer"
 authors = ["TagAll"]
+license = "GPL-3.0-only"
 edition = "2024"
 
 [lib]
