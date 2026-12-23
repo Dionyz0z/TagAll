@@ -122,23 +122,6 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey)) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA") return;
-      if (e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        toggleLeftSidebar();
-      } else if (e.key.toLowerCase() === "i") {
-        e.preventDefault();
-        toggleRightSidebar();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [toggleLeftSidebar, toggleRightSidebar]);
-
   const startResize = useCallback(
     (side: "left" | "right", startX: number) => {
       const initialWidth = side === "left" ? leftWidth : rightWidth;
@@ -230,6 +213,49 @@ export const App: React.FC = () => {
     excludeMetaTags: true,
     ignoreCharacterTags: false,
   });
+
+  const clearSelection = useCallback(() => {
+    setSelectedIds(new Set());
+    setActiveImageId(null);
+    setActiveDetail(null);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+
+      if (
+        e.key === "Escape" &&
+        viewMode === "grid" &&
+        !showSettings &&
+        !showRenameModal &&
+        !contextMenu
+      ) {
+        clearSelection();
+        return;
+      }
+
+      if (!(e.ctrlKey || e.metaKey)) return;
+      if (e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleLeftSidebar();
+      } else if (e.key.toLowerCase() === "i") {
+        e.preventDefault();
+        toggleRightSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    clearSelection,
+    contextMenu,
+    showRenameModal,
+    showSettings,
+    toggleLeftSidebar,
+    toggleRightSidebar,
+    viewMode,
+  ]);
 
   // In-App Auto-Updater state
   const [runtimeInfo, setRuntimeInfo] = useState<AppRuntimeInfo | null>(null);
@@ -478,16 +504,27 @@ export const App: React.FC = () => {
   }, [showToast, t]);
 
   const handleSelectImage = (img: ImageSummary, multiToggle: boolean) => {
-    setActiveImageId(img.id);
     if (multiToggle) {
-      setSelectedIds((prev) => {
-        const next = new Set(prev);
-        if (next.has(img.id)) next.delete(img.id);
-        else next.add(img.id);
-        return next;
-      });
+      const next = new Set(selectedIds);
+      if (next.has(img.id)) {
+        next.delete(img.id);
+        setSelectedIds(next);
+        if (activeImageId === img.id) {
+          const fallbackId =
+            next.size > 0 ? Array.from(next)[next.size - 1] : null;
+          setActiveImageId(fallbackId);
+          if (fallbackId === null) {
+            setActiveDetail(null);
+          }
+        }
+      } else {
+        next.add(img.id);
+        setSelectedIds(next);
+        setActiveImageId(img.id);
+      }
     } else {
       setSelectedIds(new Set([img.id]));
+      setActiveImageId(img.id);
     }
   };
 
@@ -1017,6 +1054,7 @@ export const App: React.FC = () => {
                 onContextMenuImage={(x, y, img) =>
                   handleOpenContextMenu(x, y, img.id, img.filePath, img.fileName)
                 }
+                onDeselectAll={clearSelection}
                 onAddFolder={handleAddFolder}
                 onClearSearch={() => {
                   setSimilarAnchor(null);
@@ -1043,7 +1081,7 @@ export const App: React.FC = () => {
                 onSelectAll={() =>
                   setSelectedIds(new Set(images.map((i) => i.id)))
                 }
-                onDeselectAll={() => setSelectedIds(new Set())}
+                onDeselectAll={clearSelection}
               />
             </>
           )}

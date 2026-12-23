@@ -17,6 +17,7 @@ interface ImageGridProps {
   onSelectImage: (img: ImageSummary, multiToggle: boolean) => void;
   onOpenCanvas: (img: ImageSummary) => void;
   onContextMenuImage: (clientX: number, clientY: number, img: ImageSummary) => void;
+  onDeselectAll?: () => void;
   onAddFolder: () => void;
   onClearSearch: () => void;
 }
@@ -47,6 +48,7 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   onSelectImage,
   onOpenCanvas,
   onContextMenuImage,
+  onDeselectAll,
   onAddFolder,
   onClearSearch,
 }) => {
@@ -208,9 +210,19 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
     <div
       ref={containerRef}
       onScroll={handleScroll}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) {
+          onDeselectAll?.();
+        }
+      }}
       className="flex-1 overflow-y-auto p-3.5 pb-20"
     >
       <div
+        onClick={(e) => {
+          if (e.target === e.currentTarget) {
+            onDeselectAll?.();
+          }
+        }}
         className="relative w-full"
         style={{ height: `${layout.totalHeight}px` }}
       >
