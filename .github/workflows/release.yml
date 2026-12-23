@@ -47,6 +47,33 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Sync version across tauri.conf.json, Cargo.toml, and package.json
+        shell: pwsh
+        env:
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          $tauriConfPath = "src-tauri/tauri.conf.json"
+          $tauriConf = Get-Content $tauriConfPath -Raw | ConvertFrom-Json
+          if ($env:GIT_REF -like "refs/tags/v*") {
+            $ver = $env:GIT_REF_NAME.TrimStart("v")
+          } else {
+            $ver = $tauriConf.version
+          }
+          Write-Host "Using release version: $ver"
+          $tauriConf.version = $ver
+          [System.IO.File]::WriteAllText((Resolve-Path $tauriConfPath).Path, ($tauriConf | ConvertTo-Json -Depth 10) + "`n", [System.Text.UTF8Encoding]::new($false))
+
+          $pkgPath = "package.json"
+          $pkg = Get-Content $pkgPath -Raw | ConvertFrom-Json
+          $pkg.version = $ver
+          [System.IO.File]::WriteAllText((Resolve-Path $pkgPath).Path, ($pkg | ConvertTo-Json -Depth 10) + "`n", [System.Text.UTF8Encoding]::new($false))
+
+          $cargoPath = "src-tauri/Cargo.toml"
+          $cargoTxt = Get-Content $cargoPath -Raw
+          $cargoTxt = [regex]::Replace($cargoTxt, '(?m)^version\s*=\s*"[^"]+"', "version = `"$ver`"", 1)
+          [System.IO.File]::WriteAllText((Resolve-Path $cargoPath).Path, $cargoTxt, [System.Text.UTF8Encoding]::new($false))
+
       - name: Build and publish Tauri Windows installers (.exe & .msi)
         id: tauri_release
         uses: tauri-apps/tauri-action@v0

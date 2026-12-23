@@ -3,7 +3,7 @@ use crate::state::SharedState;
 use serde::Serialize;
 use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,9 +13,9 @@ pub struct AppRuntimeInfo {
 }
 
 #[tauri::command]
-pub fn get_app_runtime_info() -> AppRuntimeInfo {
+pub fn get_app_runtime_info(app: AppHandle) -> AppRuntimeInfo {
     AppRuntimeInfo {
-        version: env!("CARGO_PKG_VERSION").to_string(),
+        version: app.package_info().version.to_string(),
         portable: crate::detect_portable_data_dir().is_some(),
     }
 }

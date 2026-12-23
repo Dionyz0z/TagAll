@@ -286,7 +286,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                       <p className="text-xs text-zinc-400 mt-0.5 font-mono">
                         {t("updater.currentVersion", {
-                          version: runtimeInfo?.version || "0.1.0",
+                          version: runtimeInfo?.version || "—",
                         })}
                       </p>
                     </div>
@@ -409,7 +409,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                         <span>
                           {t("updater.upToDate", {
-                            version: runtimeInfo?.version || "0.1.0",
+                            version: runtimeInfo?.version || "—",
                           })}
                         </span>
                       </div>
