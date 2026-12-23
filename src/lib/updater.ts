@@ -1,0 +1,77 @@
+import { check, type Update } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
+
+export const RELEASES_LATEST_URL =
+  "https://github.com/Dionyz0z/TagAll/releases/latest";
+
+export interface PendingUpdateInfo {
+  version: string;
+  currentVersion: string;
+  date?: string;
+  body?: string;
+  rawUpdate: Update;
+}
+
+export async function checkForAppUpdate(): Promise<PendingUpdateInfo | null> {
+  try {
+    const update = await check({ timeout: 12000 });
+    if (!update) return null;
+    return {
+      version: update.version,
+      currentVersion: update.currentVersion,
+      date: update.date,
+      body: update.body,
+      rawUpdate: update,
+    };
+  } catch (err) {
+    const msg = String(err);
+    // When no published release with latest.json exists yet (HTTP 404), treat cleanly as up-to-date
+    if (
+      msg.includes("404") ||
+      msg.includes("valid release JSON") ||
+      msg.includes("status code")
+    ) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function downloadAndInstallAppUpdate(
+  pending: PendingUpdateInfo,
+  onProgress: (percent: number | null) => void
+): Promise<void> {
+  let totalBytes = 0;
+  let downloadedBytes = 0;
+
+  await pending.rawUpdate.downloadAndInstall(
+    (ev) => {
+      if (ev.event === "Started") {
+        totalBytes = ev.data.contentLength ?? 0;
+        downloadedBytes = 0;
+        onProgress(0);
+      } else if (ev.event === "Progress") {
+        downloadedBytes += ev.data.chunkLength;
+        if (totalBytes > 0) {
+          const pct = Math.min(
+            100,
+            Math.round((downloadedBytes / totalBytes) * 100)
+          );
+          onProgress(pct);
+        } else {
+          onProgress(null);
+        }
+      } else if (ev.event === "Finished") {
+        onProgress(100);
+      }
+    },
+    { restartAfterInstall: true }
+  );
+
+  // On Windows, downloadAndInstall exits & launches NSIS automatically; fallback relaunch for other OSes
+  try {
+    await relaunch();
+  } catch {
+    // ignore if process is already exiting
+  }
+}

@@ -1,6 +1,7 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type {
   AddFolderResponse,
+  AppRuntimeInfo,
   BatchRenameResult,
   FolderRecord,
   ImageDetail,
@@ -142,6 +143,7 @@ export const api = {
     invoke<SmartView[]>("delete_smart_view", { viewId }),
 
   // Settings & Maintenance
+  getAppRuntimeInfo: () => invoke<AppRuntimeInfo>("get_app_runtime_info"),
   getTagThresholds: () => invoke<TagThresholds>("get_tag_thresholds"),
   setTagThresholds: (thresholds: TagThresholds) =>
     invoke<TagThresholds>("set_tag_thresholds", { thresholds }),

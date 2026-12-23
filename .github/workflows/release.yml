@@ -52,12 +52,16 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}
           releaseName: "TagAll ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}"
-          releaseBody: "Automated Windows x64 release of TagAll (NSIS `.exe` installer, WiX `.msi` installer, and standalone Portable `.zip`)."
+          releaseBody: "Automated Windows x64 release of TagAll (NSIS `.exe` installer, WiX `.msi` installer, standalone Portable `.zip`, and signed Auto-Updater artifacts)."
           releaseDraft: true
           prerelease: false
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
 
       - name: Package and upload portable Windows x64 .zip
         shell: pwsh

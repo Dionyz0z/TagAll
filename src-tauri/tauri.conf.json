@@ -32,6 +32,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": true,
     "targets": "all",
     "icon": [
       "icons/32x32.png",
@@ -41,5 +42,16 @@
       "icons/icon.png",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQwQ0JDNjYzODc3Q0I1RTUKUldUbHRYeUhZOGJMME5BaFhaekEvY0gybmdDZkJYT2lpbkN3MVJFQlRrck9uVDJYT2hrY2FzSFgK",
+      "endpoints": [
+        "https://github.com/Dionyz0z/TagAll/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

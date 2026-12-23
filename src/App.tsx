@@ -3,8 +3,14 @@ import { Loader2 } from "lucide-react";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./lib/tauri";
+import {
+  checkForAppUpdate,
+  downloadAndInstallAppUpdate,
+  type PendingUpdateInfo,
+} from "./lib/updater";
 import { useI18n } from "./i18n";
 import type {
+  AppRuntimeInfo,
   DownloadProgressEvent,
   FolderRecord,
   FolderScanProgressEvent,
@@ -225,12 +231,77 @@ export const App: React.FC = () => {
     ignoreCharacterTags: false,
   });
 
+  // In-App Auto-Updater state
+  const [runtimeInfo, setRuntimeInfo] = useState<AppRuntimeInfo | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<PendingUpdateInfo | null>(
+    null
+  );
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(
+    null
+  );
+  const [updateCheckedUpToDate, setUpdateCheckedUpToDate] = useState(false);
+  const [autoCheckUpdates, setAutoCheckUpdates] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("tagall.ui.autoCheckUpdates") !== "0";
+    } catch {
+      return true;
+    }
+  });
+
   // Toast feedback
   const [toast, setToast] = useState<string | null>(null);
   const lastSemanticErrorRef = useRef<string | null>(null);
   const showToast = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  const handleCheckForUpdates = useCallback(
+    async (silent = false) => {
+      setCheckingUpdate(true);
+      try {
+        const found = await checkForAppUpdate();
+        setPendingUpdate(found);
+        setUpdateCheckedUpToDate(found === null);
+      } catch (err) {
+        if (!silent) {
+          showToast(t("updater.checkError", { error: String(err) }));
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [showToast, t]
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!pendingUpdate || installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateProgressPct(0);
+    try {
+      await downloadAndInstallAppUpdate(pendingUpdate, setUpdateProgressPct);
+    } catch (err) {
+      setInstallingUpdate(false);
+      setUpdateProgressPct(null);
+      showToast(t("updater.checkError", { error: String(err) }));
+    }
+  }, [pendingUpdate, installingUpdate, showToast, t]);
+
+  useEffect(() => {
+    api
+      .getAppRuntimeInfo()
+      .then(setRuntimeInfo)
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!autoCheckUpdates) return;
+    const timer = window.setTimeout(() => {
+      handleCheckForUpdates(true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [autoCheckUpdates, handleCheckForUpdates]);
 
   useEffect(() => {
     if (!toast) return;
@@ -623,7 +694,14 @@ export const App: React.FC = () => {
       className="h-screen w-screen flex flex-col bg-[#111113] text-[#e6e7eb] overflow-hidden"
     >
       {/* Custom Frameless Dark Titlebar */}
-      <TitleBar subtitle={locationTitle} />
+      <TitleBar
+        subtitle={locationTitle}
+        updateVersion={pendingUpdate?.version ?? null}
+        onClickUpdate={() => {
+          setSettingsTab("general");
+          setShowSettings(true);
+        }}
+      />
 
       {/* Main 3-Pane Workspace */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -1129,6 +1207,24 @@ export const App: React.FC = () => {
           await runSearch();
         }}
         onToast={showToast}
+        runtimeInfo={runtimeInfo}
+        pendingUpdate={pendingUpdate}
+        checkingUpdate={checkingUpdate}
+        installingUpdate={installingUpdate}
+        updateProgressPct={updateProgressPct}
+        updateCheckedUpToDate={updateCheckedUpToDate}
+        autoCheckUpdates={autoCheckUpdates}
+        onToggleAutoCheckUpdates={(enabled) => {
+          setAutoCheckUpdates(enabled);
+          try {
+            localStorage.setItem(
+              "tagall.ui.autoCheckUpdates",
+              enabled ? "1" : "0"
+            );
+          } catch {}
+        }}
+        onCheckForUpdates={() => handleCheckForUpdates(false)}
+        onInstallUpdate={handleInstallUpdate}
       />
 
       {/* Floating Toast Notification */}

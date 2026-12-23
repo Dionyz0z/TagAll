@@ -209,3 +209,8 @@ export interface DownloadProgressEvent {
   percent: number;
   status: string;
 }
+
+export interface AppRuntimeInfo {
+  version: string;
+  portable: boolean;
+}

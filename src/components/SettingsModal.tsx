@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowDownCircle,
   CheckCircle2,
   Cpu,
   Download,
+  ExternalLink,
   FolderOpen,
   Globe,
   HardDrive,
@@ -13,9 +15,12 @@ import {
   X,
 } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, formatBytes } from "../lib/tauri";
+import { RELEASES_LATEST_URL, type PendingUpdateInfo } from "../lib/updater";
 import { useI18n } from "../i18n";
 import type {
+  AppRuntimeInfo,
   DownloadProgressEvent,
   ModelsOverviewDto,
   TagThresholds,
@@ -45,6 +50,16 @@ interface SettingsModalProps {
   onMediaExtrasRecomputed: (count: number) => void;
   onDatabaseCleared: () => void;
   onToast: (msg: string) => void;
+  runtimeInfo?: AppRuntimeInfo | null;
+  pendingUpdate?: PendingUpdateInfo | null;
+  checkingUpdate?: boolean;
+  installingUpdate?: boolean;
+  updateProgressPct?: number | null;
+  updateCheckedUpToDate?: boolean;
+  autoCheckUpdates?: boolean;
+  onToggleAutoCheckUpdates?: (enabled: boolean) => void;
+  onCheckForUpdates?: () => void;
+  onInstallUpdate?: () => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -62,6 +77,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onMediaExtrasRecomputed,
   onDatabaseCleared,
   onToast,
+  runtimeInfo,
+  pendingUpdate,
+  checkingUpdate = false,
+  installingUpdate = false,
+  updateProgressPct = null,
+  updateCheckedUpToDate = false,
+  autoCheckUpdates = true,
+  onToggleAutoCheckUpdates,
+  onCheckForUpdates,
+  onInstallUpdate,
 }) => {
   const { lang, setLang, t } = useI18n();
   const [tab, setTab] = useState<SettingsTab>(initialTab);
@@ -215,32 +240,181 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div className="flex-1 overflow-y-auto p-5 space-y-5">
             {tab === "general" && (
-              <div className="space-y-4">
-                <div>
-                  <div className="text-sm font-medium text-zinc-100">
-                    {t("settings.language")}
+              <div className="space-y-6">
+                <div className="space-y-3">
+                  <div>
+                    <div className="text-sm font-medium text-zinc-100">
+                      {t("settings.language")}
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1">
+                      {t("settings.languageDesc")}
+                    </p>
                   </div>
-                  <p className="text-xs text-zinc-400 mt-1">
-                    {t("settings.languageDesc")}
-                  </p>
+                  <div className="inline-flex p-1 rounded-lg bg-[#111113] border border-white/[0.06]">
+                    {(["en", "de"] as const).map((code) => (
+                      <button
+                        key={code}
+                        type="button"
+                        onClick={() => setLang(code)}
+                        className={`px-4 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                          lang === code
+                            ? "bg-white/[0.1] text-white"
+                            : "text-zinc-400 hover:text-zinc-200"
+                        }`}
+                      >
+                        {code === "en"
+                          ? t("settings.langEn")
+                          : t("settings.langDe")}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-                <div className="inline-flex p-1 rounded-lg bg-[#111113] border border-white/[0.06]">
-                  {(["en", "de"] as const).map((code) => (
-                    <button
-                      key={code}
-                      type="button"
-                      onClick={() => setLang(code)}
-                      className={`px-4 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                        lang === code
-                          ? "bg-white/[0.1] text-white"
-                          : "text-zinc-400 hover:text-zinc-200"
-                      }`}
-                    >
-                      {code === "en"
-                        ? t("settings.langEn")
-                        : t("settings.langDe")}
-                    </button>
-                  ))}
+
+                <div className="h-px bg-white/[0.06]" />
+
+                {/* App Auto-Updater Section */}
+                <div className="p-4 rounded-xl bg-[#111113] border border-white/[0.06] space-y-3.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <div className="text-sm font-medium text-zinc-100 flex items-center gap-2">
+                        <span>{t("updater.sectionTitle")}</span>
+                        {runtimeInfo?.portable && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] font-mono">
+                            {t("updater.portableBadge")}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-zinc-400 mt-0.5 font-mono">
+                        {t("updater.currentVersion", {
+                          version: runtimeInfo?.version || "0.1.0",
+                        })}
+                      </p>
+                    </div>
+
+                    {onCheckForUpdates && (
+                      <button
+                        type="button"
+                        disabled={checkingUpdate || installingUpdate}
+                        onClick={onCheckForUpdates}
+                        className="px-3 py-1.5 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] disabled:opacity-45 text-xs font-medium text-zinc-100 inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            checkingUpdate ? "animate-spin" : ""
+                          }`}
+                        />
+                        <span>
+                          {checkingUpdate
+                            ? t("updater.checking")
+                            : t("updater.checkNow")}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {onToggleAutoCheckUpdates && (
+                    <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={autoCheckUpdates}
+                        onChange={(e) =>
+                          onToggleAutoCheckUpdates(e.target.checked)
+                        }
+                        className="accent-indigo-500"
+                      />
+                      <span>{t("updater.autoCheck")}</span>
+                    </label>
+                  )}
+
+                  {pendingUpdate ? (
+                    <div className="p-3.5 rounded-lg bg-emerald-500/[0.08] border border-emerald-500/25 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-emerald-200 flex items-center gap-1.5">
+                          <ArrowDownCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                          {t("updater.availableTitle", {
+                            version: pendingUpdate.version,
+                          })}
+                        </span>
+                      </div>
+
+                      {pendingUpdate.body && (
+                        <div className="text-[11px] text-zinc-300 whitespace-pre-wrap max-h-28 overflow-y-auto bg-black/25 rounded-md p-2.5 leading-relaxed">
+                          {pendingUpdate.body}
+                        </div>
+                      )}
+
+                      {runtimeInfo?.portable ? (
+                        <div className="space-y-2">
+                          <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                            {t("updater.portableHint")}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => openUrl(RELEASES_LATEST_URL)}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>{t("updater.openPortableRelease")}</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {installingUpdate && (
+                            <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                              <div
+                                className={`h-full bg-emerald-400 transition-all duration-150 ${
+                                  updateProgressPct === null
+                                    ? "w-1/2 animate-pulse"
+                                    : ""
+                                }`}
+                                style={
+                                  updateProgressPct !== null
+                                    ? { width: `${updateProgressPct}%` }
+                                    : undefined
+                                }
+                              />
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            disabled={installingUpdate}
+                            onClick={onInstallUpdate}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-xs font-medium text-white inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                          >
+                            {installingUpdate ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>
+                                  {updateProgressPct !== null &&
+                                  updateProgressPct < 100
+                                    ? t("updater.installing", {
+                                        percent: updateProgressPct,
+                                      })
+                                    : t("updater.restarting")}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <Download className="w-3.5 h-3.5" />
+                                <span>{t("updater.installRestart")}</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    updateCheckedUpToDate && (
+                      <div className="flex items-center gap-1.5 text-xs text-emerald-300/90">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {t("updater.upToDate", {
+                            version: runtimeInfo?.version || "0.1.0",
+                          })}
+                        </span>
+                      </div>
+                    )
+                  )}
                 </div>
               </div>
             )}

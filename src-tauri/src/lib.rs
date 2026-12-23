@@ -49,6 +49,8 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(move |app| {
             let app_data_dir = portable_data_dir.clone().unwrap_or_else(|| {
                 app.path()
@@ -260,6 +262,7 @@ pub fn run() {
             commands::search::get_smart_views,
             commands::search::save_smart_view,
             commands::search::delete_smart_view,
+            commands::settings::get_app_runtime_info,
             commands::settings::get_tag_thresholds,
             commands::settings::set_tag_thresholds,
             commands::settings::clear_library_database,

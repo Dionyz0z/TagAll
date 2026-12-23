@@ -1,13 +1,19 @@
 import React, { useEffect, useState } from "react";
-import { Copy, Minus, Square, X } from "lucide-react";
+import { ArrowDownCircle, Copy, Minus, Square, X } from "lucide-react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useI18n } from "../i18n";
 
 interface TitleBarProps {
   subtitle?: string;
+  updateVersion?: string | null;
+  onClickUpdate?: () => void;
 }
 
-export const TitleBar: React.FC<TitleBarProps> = ({ subtitle }) => {
+export const TitleBar: React.FC<TitleBarProps> = ({
+  subtitle,
+  updateVersion,
+  onClickUpdate,
+}) => {
   const { t } = useI18n();
   const [maximized, setMaximized] = useState(false);
   const appWindow = getCurrentWindow();
@@ -72,8 +78,20 @@ export const TitleBar: React.FC<TitleBarProps> = ({ subtitle }) => {
         )}
       </div>
 
-      {/* Native Windows Style Window Controls */}
+      {/* Native Windows Style Window Controls (+ optional Update notification pill) */}
       <div className="flex items-center h-full shrink-0">
+        {updateVersion && onClickUpdate && (
+          <button
+            type="button"
+            onClick={onClickUpdate}
+            title={t("updater.titlebarTitle", { version: updateVersion })}
+            className="mr-2 px-2 py-0.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[11px] font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            <ArrowDownCircle className="w-3 h-3 shrink-0" />
+            <span>{t("updater.titlebarBadge", { version: updateVersion })}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => appWindow.minimize()}

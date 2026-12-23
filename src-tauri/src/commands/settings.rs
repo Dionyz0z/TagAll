@@ -1,8 +1,24 @@
 use crate::db::{load_tag_thresholds, reclassify_auto_tags, save_tag_thresholds, TagThresholds};
 use crate::state::SharedState;
+use serde::Serialize;
 use std::sync::{atomic::Ordering, Arc};
 use std::time::Duration;
 use tauri::State;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppRuntimeInfo {
+    pub version: String,
+    pub portable: bool,
+}
+
+#[tauri::command]
+pub fn get_app_runtime_info() -> AppRuntimeInfo {
+    AppRuntimeInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        portable: crate::detect_portable_data_dir().is_some(),
+    }
+}
 
 #[tauri::command]
 pub fn get_tag_thresholds(state: State<'_, Arc<SharedState>>) -> Result<TagThresholds, String> {

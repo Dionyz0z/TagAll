@@ -275,4 +275,22 @@ export const en: Record<string, string> = {
   "settings.clearDbConfirm": "Yes, clear library & cache",
   "settings.clearDbClearing": "Clearing...",
   "settings.clearDbDone": "Library database and thumbnail cache cleared",
+
+  // Auto-Updater
+  "updater.titlebarBadge": "Update v{version}",
+  "updater.titlebarTitle": "New TagAll update v{version} available — click to open updater",
+  "updater.sectionTitle": "App Updates",
+  "updater.currentVersion": "Installed version: v{version}",
+  "updater.portableBadge": "Portable",
+  "updater.autoCheck": "Automatically check for updates on startup",
+  "updater.checkNow": "Check for updates",
+  "updater.checking": "Checking...",
+  "updater.upToDate": "You're on the latest version (v{version}).",
+  "updater.availableTitle": "Version v{version} is available",
+  "updater.installRestart": "Download & restart",
+  "updater.installing": "Downloading update ({percent}%)...",
+  "updater.restarting": "Installing & restarting...",
+  "updater.portableHint": "Portable mode detected: download the new portable .zip from GitHub Releases so nothing gets installed into Windows.",
+  "updater.openPortableRelease": "Download portable .zip",
+  "updater.checkError": "Update check failed: {error}",
 };

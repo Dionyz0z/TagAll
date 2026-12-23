@@ -275,4 +275,22 @@ export const de: Record<string, string> = {
   "settings.clearDbConfirm": "Ja, Bibliothek & Cache leeren",
   "settings.clearDbClearing": "Leere Datenbank...",
   "settings.clearDbDone": "Bibliothek und Thumbnail-Cache wurden geleert",
+
+  // Auto-Updater
+  "updater.titlebarBadge": "Update v{version}",
+  "updater.titlebarTitle": "Neues TagAll-Update v{version} verfügbar — klicken zum Öffnen",
+  "updater.sectionTitle": "App-Updates",
+  "updater.currentVersion": "Installierte Version: v{version}",
+  "updater.portableBadge": "Portable",
+  "updater.autoCheck": "Beim Start automatisch nach Updates suchen",
+  "updater.checkNow": "Nach Updates suchen",
+  "updater.checking": "Prüfe...",
+  "updater.upToDate": "Du nutzt bereits die aktuellste Version (v{version}).",
+  "updater.availableTitle": "Version v{version} ist verfügbar",
+  "updater.installRestart": "Herunterladen & neu starten",
+  "updater.installing": "Lade Update herunter ({percent}%)...",
+  "updater.restarting": "Installiere & starte neu...",
+  "updater.portableHint": "Portable-Modus erkannt: Lade das neue portable .zip aus den GitHub Releases, damit nichts ins Windows-System installiert wird.",
+  "updater.openPortableRelease": "Portable .zip herunterladen",
+  "updater.checkError": "Update-Prüfung fehlgeschlagen: {error}",
 };
