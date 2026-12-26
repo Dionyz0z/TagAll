@@ -110,6 +110,11 @@ pub fn run() {
                     let _ = crate::db::prune_orphan_tags(&conn);
                     let _ = set_setting(&conn, "siglip_ocr_text_gate_v1", "1");
                 }
+
+                // Repair any historical auto-tags whose stored status drifted from their confidence
+                // (e.g. legacy pre-v0.1.3 rows where SigLIP2 overwrote status='uncertain_idea' onto a 98% CAFormer tag)
+                let thresholds = crate::db::load_tag_thresholds(&conn);
+                let _ = crate::db::reclassify_auto_tags(&conn, &thresholds);
             }
 
             // Background listener for live file-system watcher events

@@ -530,12 +530,87 @@ pub fn classify_tag_status(category: &str, conf: f32, t: &TagThresholds) -> &'st
     }
 }
 
+pub fn reclassify_auto_tags_for_image(
+    conn: &Connection,
+    image_id: i64,
+    t: &TagThresholds,
+) -> Result<usize> {
+    let clean = t.sanitized();
+    let round4 = |v: f32| (v as f64 * 10000.0).round() / 10000.0;
+    let changed = conn.execute(
+        "UPDATE image_tags
+         SET status = CASE
+            WHEN (SELECT category FROM tags WHERE tags.id = image_tags.tag_id) = 'character' THEN
+                CASE
+                    WHEN confidence >= ?3 THEN 'searchable_suggestion'
+                    WHEN confidence >= ?4 THEN 'uncertain_idea'
+                    ELSE 'hidden'
+                END
+            ELSE
+                CASE
+                    WHEN confidence >= ?1 THEN 'searchable_suggestion'
+                    WHEN confidence >= ?2 THEN 'uncertain_idea'
+                    ELSE 'hidden'
+                END
+         END
+         WHERE image_id = ?5
+           AND source IN ('caformer', 'siglip2')
+           AND status IN ('searchable_suggestion', 'uncertain_idea', 'hidden')",
+        params![
+            round4(clean.general_active),
+            round4(clean.general_uncertain),
+            round4(clean.character_active),
+            round4(clean.character_uncertain),
+            image_id
+        ],
+    )?;
+    Ok(changed)
+}
+
 pub fn reclassify_auto_tags(conn: &Connection, t: &TagThresholds) -> Result<usize> {
     let clean = t.sanitized();
     // Round slider f32 thresholds to 4 decimal places as f64 so e.g. 0.20f32 doesn't become 0.20000000298 in SQLite
     let round4 = |v: f32| (v as f64 * 10000.0).round() / 10000.0;
+    let ga = round4(clean.general_active);
+    let gu = round4(clean.general_uncertain);
+    let ca = round4(clean.character_active);
+    let cu = round4(clean.character_uncertain);
+
     conn.execute_batch("BEGIN")?;
     let res = (|| -> Result<usize> {
+        // Find only images that actually have at least one auto-tag whose stored status disagrees with thresholds
+        let affected_images: Vec<i64> = {
+            let mut stmt = conn.prepare(
+                "SELECT DISTINCT it.image_id
+                 FROM image_tags it
+                 JOIN tags tg ON tg.id = it.tag_id
+                 WHERE it.source IN ('caformer', 'siglip2')
+                   AND it.status IN ('searchable_suggestion', 'uncertain_idea', 'hidden')
+                   AND it.status != (
+                       CASE
+                           WHEN tg.category = 'character' THEN
+                               CASE
+                                   WHEN it.confidence >= ?3 THEN 'searchable_suggestion'
+                                   WHEN it.confidence >= ?4 THEN 'uncertain_idea'
+                                   ELSE 'hidden'
+                               END
+                           ELSE
+                               CASE
+                                   WHEN it.confidence >= ?1 THEN 'searchable_suggestion'
+                                   WHEN it.confidence >= ?2 THEN 'uncertain_idea'
+                                   ELSE 'hidden'
+                               END
+                       END
+                   )",
+            )?;
+            let rows = stmt.query_map(params![ga, gu, ca, cu], |r| r.get::<_, i64>(0))?;
+            rows.flatten().collect()
+        };
+
+        if affected_images.is_empty() {
+            return Ok(0);
+        }
+
         let changed = conn.execute(
             "UPDATE image_tags
              SET status = CASE
@@ -554,20 +629,10 @@ pub fn reclassify_auto_tags(conn: &Connection, t: &TagThresholds) -> Result<usiz
              END
              WHERE source IN ('caformer', 'siglip2')
                AND status IN ('searchable_suggestion', 'uncertain_idea', 'hidden')",
-            params![
-                round4(clean.general_active),
-                round4(clean.general_uncertain),
-                round4(clean.character_active),
-                round4(clean.character_uncertain)
-            ],
+            params![ga, gu, ca, cu],
         )?;
 
-        let image_ids: Vec<i64> = {
-            let mut stmt = conn.prepare("SELECT id FROM images")?;
-            let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
-            rows.flatten().collect()
-        };
-        for img_id in image_ids {
+        for img_id in affected_images {
             sync_image_fts(conn, img_id)?;
         }
         Ok(changed)
@@ -1712,6 +1777,41 @@ mod tests {
             count_missing_embeddings(&conn, &SearchParams::default(), "siglip2_giant")?,
             2
         );
+        Ok(())
+    }
+
+    #[test]
+    fn test_legacy_corrupted_98pct_uncertain_tag_repaired() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (id, path) VALUES (1, 'C:\\Cats')", [])?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (595, 1, 'C:\\Cats\\cat.png', 'cat.png', 'cat.png', 'h595')",
+            [],
+        )?;
+
+        let cat_id = ensure_tag(&conn, "cat", "general")?;
+        // Reproduce exact historical pre-v0.1.3 row where SigLIP2 overwrote status='uncertain_idea' onto 98.2% CAFormer tag
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (595, ?1, 'uncertain_idea', 'caformer', 0.982)",
+            params![cat_id],
+        )?;
+
+        let thresholds = TagThresholds::default();
+        let changed = reclassify_auto_tags(&conn, &thresholds)?;
+        assert_eq!(changed, 1);
+
+        let st: String = conn.query_row(
+            "SELECT status FROM image_tags WHERE image_id = 595 AND tag_id = ?1",
+            params![cat_id],
+            |r| r.get(0),
+        )?;
+        assert_eq!(st, "searchable_suggestion");
+
+        // Second run must be a 0-change no-op
+        assert_eq!(reclassify_auto_tags(&conn, &thresholds)?, 0);
         Ok(())
     }
 }

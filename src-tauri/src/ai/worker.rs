@@ -1,7 +1,8 @@
 use crate::ai::{siglip2::ZeroShotPrediction, ImageAiAnalysis};
 use crate::db::{
     classify_tag_status, ensure_tag, get_queue_stats, load_tag_rules, load_tag_thresholds,
-    sync_image_fts, vector_index::encode_f32_blob, QueueStats, TagRules,
+    reclassify_auto_tags_for_image, sync_image_fts, vector_index::encode_f32_blob, QueueStats,
+    TagRules,
 };
 use crate::renamer::{execute_batch_rename, RenameOptions};
 use crate::state::SharedState;
@@ -70,7 +71,7 @@ fn persist_analysis(
                 "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
                  VALUES (?1, ?2, ?3, 'caformer', ?4)
                  ON CONFLICT(image_id, tag_id) DO UPDATE SET
-                    status = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.status ELSE image_tags.status END,
+                    source = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.source ELSE image_tags.source END,
                     confidence = MAX(image_tags.confidence, excluded.confidence)",
                 params![image_id, tag_id, status, pred.confidence as f64],
             )?;
@@ -96,7 +97,7 @@ fn persist_analysis(
                 "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
                  VALUES (?1, ?2, ?3, 'siglip2', ?4)
                  ON CONFLICT(image_id, tag_id) DO UPDATE SET
-                    status = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.status ELSE image_tags.status END,
+                    source = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.source ELSE image_tags.source END,
                     confidence = MAX(image_tags.confidence, excluded.confidence)",
                 params![image_id, tag_id, status, pred.confidence as f64],
             )?;
@@ -144,6 +145,9 @@ fn persist_analysis(
             params![image_id, model_id, emb.len() as i64, blob],
         )?;
     }
+
+    // Always recompute status from final MAX(confidence) + tag category so merged CAFormer/SigLIP2 tags never drift
+    reclassify_auto_tags_for_image(conn, image_id, &thresholds)?;
 
     let full_ocr = full_ocr_lines.join("\n");
     conn.execute(
@@ -205,7 +209,7 @@ pub fn persist_semantic_only(
                 "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
                  VALUES (?1, ?2, ?3, 'siglip2', ?4)
                  ON CONFLICT(image_id, tag_id) DO UPDATE SET
-                    status = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.status ELSE image_tags.status END,
+                    source = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.source ELSE image_tags.source END,
                     confidence = MAX(image_tags.confidence, excluded.confidence)",
                 params![image_id, tag_id, status, pred.confidence as f64],
             )?;
@@ -219,6 +223,9 @@ pub fn persist_semantic_only(
          ON CONFLICT(image_id, model_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
         params![image_id, model_id, embedding.len() as i64, blob],
     )?;
+
+    // Recompute status for all non-confirmed/non-dismissed auto-tags on this image from final MAX(confidence)
+    reclassify_auto_tags_for_image(conn, image_id, &thresholds)?;
 
     sync_image_fts(conn, image_id)?;
     Ok(())
