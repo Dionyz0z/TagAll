@@ -21,6 +21,7 @@ import type {
   RenameOptions,
   SmartView,
   TagCount,
+  TagRules,
   TagThresholds,
   WorkerProgressPayload,
 } from "./types/models";
@@ -188,6 +189,10 @@ export const App: React.FC = () => {
     characterActive: 0.75,
     characterUncertain: 0.5,
   });
+  const [tagRules, setTagRules] = useState<TagRules>({
+    aliasesText: "fake_screenshot = screenshot",
+    blacklistText: "",
+  });
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("general");
   const [downloadingModelId, setDownloadingModelId] = useState<string | null>(
@@ -336,13 +341,14 @@ export const App: React.FC = () => {
   }, [toast]);
 
   const refreshSidebarMeta = useCallback(async () => {
-    const [f, sv, tags, qs, mo, thr] = await Promise.all([
+    const [f, sv, tags, qs, mo, thr, rules] = await Promise.all([
       api.listFolders(),
       api.getSmartViews(),
       api.autocompleteTags(undefined, 80),
       api.getQueueStats(),
       api.getModelsOverview(),
       api.getTagThresholds(),
+      api.getTagRules(),
     ]);
     setFolders(f);
     setSmartViews(sv);
@@ -350,6 +356,7 @@ export const App: React.FC = () => {
     setQueueStats(qs);
     setModelsOverview(mo);
     setThresholds(thr);
+    setTagRules(rules);
   }, []);
 
   const runSearch = useCallback(async () => {
@@ -848,6 +855,50 @@ export const App: React.FC = () => {
                     : [...prev, tag]
                 );
               }}
+              onRenameOrMergeTag={async (oldName, newName, saveAsAlias) => {
+                try {
+                  const count = await api.renameOrMergeLibraryTag(
+                    oldName,
+                    newName,
+                    saveAsAlias
+                  );
+                  setRequiredTags((prev) =>
+                    Array.from(
+                      new Set(
+                        prev.map((tg) => (tg === oldName ? newName : tg))
+                      )
+                    )
+                  );
+                  await refreshSidebarMeta();
+                  await runSearch();
+                  if (activeImageId !== null) {
+                    api.getImageDetails(activeImageId).then(setActiveDetail);
+                  }
+                  showToast(
+                    t("toast.tagMerged", { count, old: oldName, new: newName })
+                  );
+                } catch (err) {
+                  showToast(t("toast.error", { error: String(err) }));
+                }
+              }}
+              onBlacklistTag={async (tagName) => {
+                try {
+                  const removed = await api.blacklistLibraryTag(tagName);
+                  setRequiredTags((prev) =>
+                    prev.filter((tg) => tg !== tagName)
+                  );
+                  await refreshSidebarMeta();
+                  await runSearch();
+                  if (activeImageId !== null) {
+                    api.getImageDetails(activeImageId).then(setActiveDetail);
+                  }
+                  showToast(
+                    t("toast.tagBlacklisted", { tag: tagName, count: removed })
+                  );
+                } catch (err) {
+                  showToast(t("toast.error", { error: String(err) }));
+                }
+              }}
               queueStats={queueStats}
               activeProvider={modelsOverview?.activeProvider || "DirectML"}
               onQueueUntagged={async () => {
@@ -1209,6 +1260,21 @@ export const App: React.FC = () => {
           if (activeImageId) {
             api.getImageDetails(activeImageId).then(setActiveDetail);
           }
+        }}
+        tagRules={tagRules}
+        onTagRulesSaved={(res) => {
+          setTagRules(res.rules);
+          refreshSidebarMeta();
+          runSearch();
+          if (activeImageId !== null) {
+            api.getImageDetails(activeImageId).then(setActiveDetail);
+          }
+          showToast(
+            t("settings.tagRulesApplied", {
+              merged: res.stats.mergedUsages,
+              removed: res.stats.blacklistedRemoved,
+            })
+          );
         }}
         onClose={() => setShowSettings(false)}
         onDownloadModel={handleDownloadModel}

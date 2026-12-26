@@ -1,8 +1,10 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
+  Ban,
   Bookmark,
   Clock,
   Cpu,
+  FileEdit,
   FileText,
   Flame,
   FolderOpen,
@@ -48,6 +50,12 @@ interface SidebarLeftProps {
   topTags: TagCount[];
   requiredTags: string[];
   onToggleTagFilter: (tag: string) => void;
+  onRenameOrMergeTag?: (
+    oldName: string,
+    newName: string,
+    saveAsAlias: boolean
+  ) => Promise<void>;
+  onBlacklistTag?: (tagName: string) => Promise<void>;
   queueStats: QueueStats;
   activeProvider: string;
   onQueueUntagged: () => void;
@@ -75,6 +83,8 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
   topTags,
   requiredTags,
   onToggleTagFilter,
+  onRenameOrMergeTag,
+  onBlacklistTag,
   queueStats,
   activeProvider,
   onQueueUntagged,
@@ -87,6 +97,31 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
   const { t } = useI18n();
   const [expandedFolderId, setExpandedFolderId] = useState<number | null>(null);
   const [tagFilter, setTagFilter] = useState("");
+  const [tagMenu, setTagMenu] = useState<{
+    x: number;
+    y: number;
+    tag: TagCount;
+  } | null>(null);
+  const [renameDialogTag, setRenameDialogTag] = useState<TagCount | null>(null);
+  const [renameTargetInput, setRenameTargetInput] = useState("");
+  const [rememberAsAlias, setRememberAsAlias] = useState(true);
+  const [submittingRename, setSubmittingRename] = useState(false);
+
+  useEffect(() => {
+    if (!tagMenu) return;
+    const close = () => setTagMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("mousedown", close);
+    window.addEventListener("wheel", close, { passive: true });
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", close);
+      window.removeEventListener("wheel", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [tagMenu]);
 
   const renderSmartIcon = (icon: string) => {
     switch (icon) {
@@ -404,6 +439,13 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
                   key={tg.name}
                   type="button"
                   onClick={() => onToggleTagFilter(tg.name)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const left = Math.min(e.clientX, window.innerWidth - 228);
+                    const top = Math.min(e.clientY, window.innerHeight - 100);
+                    setTagMenu({ x: left, y: top, tag: tg });
+                  }}
                   className={`w-full px-3 py-1.5 rounded-lg text-[12px] flex items-center justify-between transition-colors cursor-pointer ${
                     active
                       ? "bg-indigo-500/20 text-indigo-100 font-medium"
@@ -522,6 +564,193 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
           </span>
         </div>
       </div>
+
+      {/* Right-Click Context Menu for Sidebar Tags */}
+      {tagMenu && (
+        <div
+          style={{ left: `${tagMenu.x}px`, top: `${tagMenu.y}px` }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-50 w-56 py-1.5 rounded-xl bg-[#1b1b20]/98 border border-white/[0.1] shadow-2xl backdrop-blur-md text-xs text-zinc-200"
+        >
+          <div className="px-3 py-1 text-[11px] font-mono text-zinc-400 truncate border-b border-white/[0.06] mb-1">
+            {tagMenu.tag.name} ({tagMenu.tag.count})
+          </div>
+          {onRenameOrMergeTag && (
+            <button
+              type="button"
+              onClick={() => {
+                const chosen = tagMenu.tag;
+                setTagMenu(null);
+                setRenameDialogTag(chosen);
+                setRenameTargetInput(
+                  chosen.name === "fake_screenshot" ? "screenshot" : chosen.name
+                );
+                setRememberAsAlias(true);
+              }}
+              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-white/[0.08] text-left cursor-pointer"
+            >
+              <FileEdit className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+              <span>{t("tagCtx.renameMerge")}</span>
+            </button>
+          )}
+          {onBlacklistTag && (
+            <button
+              type="button"
+              onClick={() => {
+                const chosen = tagMenu.tag.name;
+                setTagMenu(null);
+                onBlacklistTag(chosen);
+              }}
+              className="w-full px-3 py-1.5 flex items-center gap-2.5 hover:bg-rose-500/15 text-rose-300 hover:text-rose-200 text-left cursor-pointer"
+            >
+              <Ban className="w-3.5 h-3.5 shrink-0" />
+              <span>{t("tagCtx.blacklist")}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Rename / Merge Tag Modal */}
+      {renameDialogTag && onRenameOrMergeTag && (
+        <div
+          onClick={() => !submittingRename && setRenameDialogTag(null)}
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const targetClean = renameTargetInput
+                .trim()
+                .toLowerCase()
+                .replace(/\s+/g, "_");
+              if (
+                !targetClean ||
+                targetClean === renameDialogTag.name ||
+                submittingRename
+              ) {
+                return;
+              }
+              setSubmittingRename(true);
+              try {
+                await onRenameOrMergeTag(
+                  renameDialogTag.name,
+                  targetClean,
+                  rememberAsAlias
+                );
+                setRenameDialogTag(null);
+              } finally {
+                setSubmittingRename(false);
+              }
+            }}
+            className="w-full max-w-md bg-[#18181c] border border-white/[0.1] rounded-xl shadow-2xl p-4 space-y-3.5 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-zinc-100">
+                {t("tagModal.title")}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRenameDialogTag(null)}
+                className="p-1 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-white/[0.06] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-zinc-400 leading-relaxed">
+              {t("tagModal.subtitle", {
+                count: renameDialogTag.count,
+                tag: renameDialogTag.name,
+              })}
+            </p>
+
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-medium text-zinc-400">
+                {t("tagModal.targetLabel")}
+              </label>
+              <input
+                type="text"
+                autoFocus
+                value={renameTargetInput}
+                onChange={(e) => setRenameTargetInput(e.target.value)}
+                className="w-full bg-[#111113] border border-white/[0.1] rounded-lg px-3 py-2 text-xs font-mono text-zinc-100 focus:outline-none focus:border-indigo-500"
+              />
+
+              {renameTargetInput.trim().length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-1">
+                  {topTags
+                    .filter(
+                      (cand) =>
+                        cand.name !== renameDialogTag.name &&
+                        cand.name.includes(
+                          renameTargetInput.trim().toLowerCase()
+                        )
+                    )
+                    .slice(0, 6)
+                    .map((cand) => (
+                      <button
+                        key={cand.name}
+                        type="button"
+                        onClick={() => setRenameTargetInput(cand.name)}
+                        className="px-2 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] text-[11px] font-mono text-zinc-300 cursor-pointer"
+                      >
+                        {cand.name} ({cand.count})
+                      </button>
+                    ))}
+                </div>
+              )}
+            </div>
+
+            <label className="flex items-center gap-2 text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rememberAsAlias}
+                onChange={(e) => setRememberAsAlias(e.target.checked)}
+                className="accent-indigo-500"
+              />
+              <span>
+                {t("tagModal.saveAlias", {
+                  old: renameDialogTag.name,
+                  new:
+                    renameTargetInput
+                      .trim()
+                      .toLowerCase()
+                      .replace(/\s+/g, "_") || "...",
+                })}
+              </span>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setRenameDialogTag(null)}
+                className="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] text-zinc-300 cursor-pointer"
+              >
+                {t("common.cancel")}
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  submittingRename ||
+                  !renameTargetInput.trim() ||
+                  renameTargetInput
+                    .trim()
+                    .toLowerCase()
+                    .replace(/\s+/g, "_") === renameDialogTag.name
+                }
+                className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {submittingRename && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                <span>{t("tagModal.apply")}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </aside>
   );
 };

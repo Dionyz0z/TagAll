@@ -147,6 +147,21 @@ export interface TagThresholds {
   characterUncertain: number;
 }
 
+export interface TagRules {
+  aliasesText: string;
+  blacklistText: string;
+}
+
+export interface TagRulesApplyStats {
+  mergedUsages: number;
+  blacklistedRemoved: number;
+}
+
+export interface TagRulesSaveResponse {
+  rules: TagRules;
+  stats: TagRulesApplyStats;
+}
+
 export interface QueueStats {
   untagged: number;
   pending: number;

@@ -4,7 +4,7 @@ pub mod vector_index;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -168,6 +168,332 @@ impl TagThresholds {
             character_uncertain,
         }
     }
+}
+
+pub const DEFAULT_TAG_ALIASES_TEXT: &str = "fake_screenshot = screenshot";
+
+pub const DEFAULT_TAG_BLACKLIST_TEXT: &str = "\
+commentary_request
+commentary
+english_commentary
+symbol_only_commentary
+partial_commentary
+mixed_language_commentary
+translation_request
+check_translation
+rough_translation
+partially_translated
+hard_translated
+bad_id
+bad_pixiv_id
+bad_twitter_id
+bad_source
+md5_mismatch
+third_party_edit
+sample_watermark
+duplicate
+pixel_perfect_duplicate
+lowres";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TagRules {
+    pub aliases_text: String,
+    pub blacklist_text: String,
+}
+
+impl Default for TagRules {
+    fn default() -> Self {
+        Self {
+            aliases_text: DEFAULT_TAG_ALIASES_TEXT.to_string(),
+            blacklist_text: DEFAULT_TAG_BLACKLIST_TEXT.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagRulesApplyStats {
+    pub merged_usages: usize,
+    pub blacklisted_removed: usize,
+}
+
+impl TagRules {
+    pub fn parsed_aliases(&self) -> HashMap<String, String> {
+        let mut raw_map: HashMap<String, String> = HashMap::new();
+        for line in self.aliases_text.lines() {
+            let clean_line = line.split('#').next().unwrap_or("").trim();
+            if clean_line.is_empty() || clean_line.starts_with("//") {
+                continue;
+            }
+            let parts = if let Some((l, r)) = clean_line.split_once("->") {
+                Some((l, r))
+            } else {
+                clean_line.split_once('=')
+            };
+            if let Some((src_raw, dst_raw)) = parts {
+                let src = normalize_tag_name(src_raw);
+                let dst = normalize_tag_name(dst_raw);
+                if !src.is_empty() && !dst.is_empty() && src != dst {
+                    raw_map.insert(src, dst);
+                }
+            }
+        }
+
+        // Resolve up to 4 hops safely without cycles
+        let keys: Vec<String> = raw_map.keys().cloned().collect();
+        let mut resolved = HashMap::with_capacity(keys.len());
+        for k in keys {
+            let mut cur = raw_map.get(&k).cloned().unwrap_or_default();
+            for _ in 0..3 {
+                if let Some(next) = raw_map.get(&cur) {
+                    if next == &k || next == &cur {
+                        break;
+                    }
+                    cur = next.clone();
+                } else {
+                    break;
+                }
+            }
+            if !cur.is_empty() && cur != k {
+                resolved.insert(k, cur);
+            }
+        }
+        resolved
+    }
+
+    pub fn parsed_blacklist(&self) -> HashSet<String> {
+        let mut set = HashSet::new();
+        for line in self.blacklist_text.lines() {
+            let clean_line = line.split('#').next().unwrap_or("").trim();
+            if clean_line.is_empty() || clean_line.starts_with("//") {
+                continue;
+            }
+            for tok in clean_line.split(',') {
+                let clean = normalize_tag_name(tok);
+                if !clean.is_empty() {
+                    set.insert(clean);
+                }
+            }
+        }
+        set
+    }
+
+    pub fn transform_prediction(
+        raw_name: &str,
+        aliases: &HashMap<String, String>,
+        blacklist: &HashSet<String>,
+    ) -> Option<String> {
+        let clean = normalize_tag_name(raw_name);
+        if clean.is_empty() || blacklist.contains(&clean) {
+            return None;
+        }
+        let mapped = aliases.get(&clean).cloned().unwrap_or(clean);
+        if mapped.is_empty() || blacklist.contains(&mapped) {
+            return None;
+        }
+        Some(mapped)
+    }
+}
+
+pub fn load_tag_rules(conn: &Connection) -> TagRules {
+    match get_setting(conn, "tag_rules") {
+        Ok(Some(json)) => serde_json::from_str::<TagRules>(&json).unwrap_or_default(),
+        _ => TagRules::default(),
+    }
+}
+
+pub fn save_tag_rules(conn: &Connection, rules: &TagRules) -> Result<TagRules> {
+    let trimmed = TagRules {
+        aliases_text: rules.aliases_text.trim().to_string(),
+        blacklist_text: rules.blacklist_text.trim().to_string(),
+    };
+    let json = serde_json::to_string(&trimmed)?;
+    set_setting(conn, "tag_rules", &json)?;
+    Ok(trimmed)
+}
+
+fn tag_status_rank(st: &str) -> u8 {
+    match st {
+        "confirmed" => 5,
+        "dismissed" => 4,
+        "searchable_suggestion" => 3,
+        "uncertain_idea" => 2,
+        "hidden" => 1,
+        _ => 0,
+    }
+}
+
+pub fn rename_or_merge_tag(
+    conn: &mut Connection,
+    old_name: &str,
+    new_name: &str,
+) -> Result<usize> {
+    let src = normalize_tag_name(old_name);
+    let dst = normalize_tag_name(new_name);
+    if src.is_empty() || dst.is_empty() {
+        anyhow::bail!("Tag names cannot be empty");
+    }
+    if src == dst {
+        return Ok(0);
+    }
+
+    let tx = conn.transaction()?;
+    let src_row: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT id, category FROM tags WHERE name = ?1",
+            params![src],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+
+    let Some((src_id, src_cat)) = src_row else {
+        tx.commit()?;
+        return Ok(0);
+    };
+
+    let affected: Vec<(i64, String, String, f64)> = {
+        let mut stmt = tx.prepare(
+            "SELECT image_id, status, source, confidence
+             FROM image_tags
+             WHERE tag_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![src_id], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, f64>(3)?,
+            ))
+        })?;
+        rows.flatten().collect()
+    };
+
+    let dst_row: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT id, category FROM tags WHERE name = ?1",
+            params![dst],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+
+    if let Some((dst_id, dst_cat)) = dst_row {
+        // Upgrade dst category only for meaningful Booru semantic categories (never overwrite general with meta)
+        if dst_cat == "general" && matches!(src_cat.as_str(), "character" | "copyright" | "artist")
+        {
+            tx.execute(
+                "UPDATE tags SET category = ?1 WHERE id = ?2",
+                params![src_cat, dst_id],
+            )?;
+        }
+
+        for (img_id, src_st, src_source, src_conf) in &affected {
+            let existing_dst: Option<(String, String, f64)> = tx
+                .query_row(
+                    "SELECT status, source, confidence
+                     FROM image_tags
+                     WHERE image_id = ?1 AND tag_id = ?2",
+                    params![img_id, dst_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+
+            if let Some((dst_st, dst_source, dst_conf)) = existing_dst {
+                let merged_conf = dst_conf.max(*src_conf);
+                let (merged_st, merged_source) =
+                    if tag_status_rank(src_st) > tag_status_rank(&dst_st) {
+                        (src_st.as_str(), src_source.as_str())
+                    } else {
+                        (dst_st.as_str(), dst_source.as_str())
+                    };
+                tx.execute(
+                    "UPDATE image_tags
+                     SET status = ?1, source = ?2, confidence = ?3
+                     WHERE image_id = ?4 AND tag_id = ?5",
+                    params![merged_st, merged_source, merged_conf, img_id, dst_id],
+                )?;
+                tx.execute(
+                    "DELETE FROM image_tags WHERE image_id = ?1 AND tag_id = ?2",
+                    params![img_id, src_id],
+                )?;
+            } else {
+                tx.execute(
+                    "UPDATE image_tags SET tag_id = ?1 WHERE image_id = ?2 AND tag_id = ?3",
+                    params![dst_id, img_id, src_id],
+                )?;
+            }
+        }
+
+        tx.execute("DELETE FROM tags WHERE id = ?1", params![src_id])?;
+    } else {
+        // Pure rename: if renaming a meta tag like fake_screenshot -> screenshot, reset 'meta' to 'general'
+        let next_cat = if src_cat == "meta" { "general" } else { src_cat.as_str() };
+        tx.execute(
+            "UPDATE tags SET name = ?1, category = ?2 WHERE id = ?3",
+            params![dst, next_cat, src_id],
+        )?;
+    }
+
+    for (img_id, _, _, _) in &affected {
+        sync_image_fts(&tx, *img_id)?;
+    }
+
+    tx.commit()?;
+    Ok(affected.len())
+}
+
+pub fn apply_tag_rules_to_db(
+    conn: &mut Connection,
+    rules: &TagRules,
+) -> Result<TagRulesApplyStats> {
+    let mut stats = TagRulesApplyStats::default();
+    let aliases = rules.parsed_aliases();
+    let mut sorted_pairs: Vec<(String, String)> = aliases.into_iter().collect();
+    sorted_pairs.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (src, dst) in sorted_pairs {
+        stats.merged_usages += rename_or_merge_tag(conn, &src, &dst)?;
+    }
+
+    let blacklist = rules.parsed_blacklist();
+    if !blacklist.is_empty() {
+        let tx = conn.transaction()?;
+        let mut affected_images: HashSet<i64> = HashSet::new();
+        for blk in &blacklist {
+            let tag_id_opt: Option<i64> = tx
+                .query_row("SELECT id FROM tags WHERE name = ?1", params![blk], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(tid) = tag_id_opt {
+                let imgs: Vec<i64> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT image_id FROM image_tags
+                         WHERE tag_id = ?1 AND status != 'confirmed'",
+                    )?;
+                    let rows = stmt.query_map(params![tid], |r| r.get::<_, i64>(0))?;
+                    rows.flatten().collect()
+                };
+                if !imgs.is_empty() {
+                    let removed = tx.execute(
+                        "DELETE FROM image_tags WHERE tag_id = ?1 AND status != 'confirmed'",
+                        params![tid],
+                    )?;
+                    stats.blacklisted_removed += removed;
+                    for id in imgs {
+                        affected_images.insert(id);
+                    }
+                }
+            }
+        }
+        prune_orphan_tags(&tx)?;
+        for img_id in affected_images {
+            sync_image_fts(&tx, img_id)?;
+        }
+        tx.commit()?;
+    }
+
+    Ok(stats)
 }
 
 pub fn load_tag_thresholds(conn: &Connection) -> TagThresholds {
@@ -1268,6 +1594,63 @@ mod tests {
                 r.get(0)
             })?;
         assert_eq!(cat, "character");
+        Ok(())
+    }
+
+    #[test]
+    fn test_tag_alias_merge_and_blacklist_rules() -> Result<()> {
+        let mut conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (path) VALUES ('C:\\Shots')", [])?;
+        let fid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256, tag_status)
+             VALUES (1, ?1, 'C:\\Shots\\1.png', '1.png', '1.png', 'h1', 'done')",
+            params![fid],
+        )?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256, tag_status)
+             VALUES (2, ?1, 'C:\\Shots\\2.png', '2.png', '2.png', 'h2', 'done')",
+            params![fid],
+        )?;
+
+        let fake_id = ensure_tag(&conn, "fake_screenshot", "meta")?;
+        let real_id = ensure_tag(&conn, "screenshot", "general")?;
+        let junk_id = ensure_tag(&conn, "commentary_request", "meta")?;
+
+        // Image 1 has both fake_screenshot (0.88 searchable) and screenshot (0.31 uncertain) + commentary_request
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'searchable_suggestion', 'caformer', 0.88)",
+            params![fake_id],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'uncertain_idea', 'siglip2', 0.31)",
+            params![real_id],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'searchable_suggestion', 'caformer', 0.92)",
+            params![junk_id],
+        )?;
+
+        // Image 2 only has fake_screenshot
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (2, ?1, 'searchable_suggestion', 'caformer', 0.79)",
+            params![fake_id],
+        )?;
+
+        let rules = TagRules::default();
+        let stats = apply_tag_rules_to_db(&mut conn, &rules)?;
+        assert_eq!(stats.merged_usages, 2);
+        assert_eq!(stats.blacklisted_removed, 1);
+
+        let top = list_top_tags(&conn, None, 20)?;
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].name, "screenshot");
+        assert_eq!(top[0].count, 2);
         Ok(())
     }
 }

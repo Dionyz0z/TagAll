@@ -293,4 +293,23 @@ export const de: Record<string, string> = {
   "updater.portableHint": "Portable-Modus erkannt: Lade das neue portable .zip aus den GitHub Releases, damit nichts ins Windows-System installiert wird.",
   "updater.openPortableRelease": "Portable .zip herunterladen",
   "updater.checkError": "Update-Prüfung fehlgeschlagen: {error}",
+
+  // Tag Aliases, Blacklist & Sidebar Rename/Merge
+  "settings.tagAliasesTitle": "Tag-Aliase & Umleitungen",
+  "settings.tagAliasesDesc": "Eine Regel pro Zeile (alter_tag = neuer_tag). Greift automatisch beim KI-Tagging sowie rückwirkend auf deine Datenbank.",
+  "settings.tagBlacklistTitle": "Ignorierte Tags (Blacklist)",
+  "settings.tagBlacklistDesc": "Blendet Danbooru-Meta-Müll aus (ein Tag pro Zeile oder kommagetrennt). Manuell bestätigte Tags bleiben unberührt.",
+  "settings.applyTagRules": "Speichern & auf Bibliothek anwenden",
+  "settings.applyingTagRules": "Wende an...",
+  "settings.resetTagRules": "Standardregeln laden",
+  "settings.tagRulesApplied": "Regeln angewendet ({merged} umgeleitet · {removed} ignorierte entfernt)",
+  "tagCtx.renameMerge": "Tag umbenennen / zusammenführen...",
+  "tagCtx.blacklist": "Tag ignorieren (Blacklist)",
+  "tagModal.title": "Tag umbenennen oder zusammenführen",
+  "tagModal.subtitle": "Alle {count} Bilder mit \"{tag}\" werden auf den Ziel-Tag umbenannt bzw. zusammengeführt.",
+  "tagModal.targetLabel": "Ziel-Tag",
+  "tagModal.saveAlias": "Dauerhaft als Alias-Regel merken ({old} = {new})",
+  "tagModal.apply": "Umbenennen / Mergen",
+  "toast.tagMerged": "{count} Bilder aktualisiert: {old} → {new}",
+  "toast.tagBlacklisted": "\"{tag}\" auf Blacklist gesetzt ({count} Vorschläge entfernt)",
 };

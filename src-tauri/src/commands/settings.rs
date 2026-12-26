@@ -1,4 +1,7 @@
-use crate::db::{load_tag_thresholds, reclassify_auto_tags, save_tag_thresholds, TagThresholds};
+use crate::db::{
+    apply_tag_rules_to_db, load_tag_rules, load_tag_thresholds, reclassify_auto_tags,
+    save_tag_rules, save_tag_thresholds, TagRules, TagRulesApplyStats, TagThresholds,
+};
 use crate::state::SharedState;
 use serde::Serialize;
 use std::sync::{atomic::Ordering, Arc};
@@ -35,6 +38,33 @@ pub fn set_tag_thresholds(
     let saved = save_tag_thresholds(&conn, &thresholds).map_err(|e| e.to_string())?;
     reclassify_auto_tags(&conn, &saved).map_err(|e| e.to_string())?;
     Ok(saved)
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagRulesSaveResponse {
+    pub rules: TagRules,
+    pub stats: TagRulesApplyStats,
+}
+
+#[tauri::command]
+pub fn get_tag_rules(state: State<'_, Arc<SharedState>>) -> Result<TagRules, String> {
+    let conn = state.db.lock();
+    Ok(load_tag_rules(&conn))
+}
+
+#[tauri::command]
+pub fn set_tag_rules(
+    state: State<'_, Arc<SharedState>>,
+    rules: TagRules,
+) -> Result<TagRulesSaveResponse, String> {
+    let mut conn = state.db.lock();
+    let saved = save_tag_rules(&conn, &rules).map_err(|e| e.to_string())?;
+    let stats = apply_tag_rules_to_db(&mut conn, &saved).map_err(|e| e.to_string())?;
+    Ok(TagRulesSaveResponse {
+        rules: saved,
+        stats,
+    })
 }
 
 #[tauri::command]

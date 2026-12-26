@@ -23,6 +23,8 @@ import type {
   AppRuntimeInfo,
   DownloadProgressEvent,
   ModelsOverviewDto,
+  TagRules,
+  TagRulesSaveResponse,
   TagThresholds,
 } from "../types/models";
 
@@ -35,6 +37,33 @@ const DEFAULT_THRESHOLDS: TagThresholds = {
   characterUncertain: 0.5,
 };
 
+const DEFAULT_TAG_RULES: TagRules = {
+  aliasesText: "fake_screenshot = screenshot",
+  blacklistText: [
+    "commentary_request",
+    "commentary",
+    "english_commentary",
+    "symbol_only_commentary",
+    "partial_commentary",
+    "mixed_language_commentary",
+    "translation_request",
+    "check_translation",
+    "rough_translation",
+    "partially_translated",
+    "hard_translated",
+    "bad_id",
+    "bad_pixiv_id",
+    "bad_twitter_id",
+    "bad_source",
+    "md5_mismatch",
+    "third_party_edit",
+    "sample_watermark",
+    "duplicate",
+    "pixel_perfect_duplicate",
+    "lowres",
+  ].join("\n"),
+};
+
 interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
@@ -43,6 +72,8 @@ interface SettingsModalProps {
   progress: DownloadProgressEvent | null;
   thresholds: TagThresholds;
   onThresholdsChanged: (next: TagThresholds) => void;
+  tagRules: TagRules;
+  onTagRulesSaved: (res: TagRulesSaveResponse) => void;
   onClose: () => void;
   onDownloadModel: (modelId: string) => void;
   onChangeModelsDir: (newPath: string) => void;
@@ -70,6 +101,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   progress,
   thresholds,
   onThresholdsChanged,
+  tagRules,
+  onTagRulesSaved,
   onClose,
   onDownloadModel,
   onChangeModelsDir,
@@ -92,6 +125,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [draftThresholds, setDraftThresholds] =
     useState<TagThresholds>(thresholds);
+  const [draftRules, setDraftRules] = useState<TagRules>(tagRules);
+  const [savingRules, setSavingRules] = useState(false);
   const [recomputing, setRecomputing] = useState(false);
   const [confirmClearDb, setConfirmClearDb] = useState(false);
   const [clearingDb, setClearingDb] = useState(false);
@@ -101,9 +136,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (open) {
       setTab(initialTab);
       setDraftThresholds(thresholds);
+      setDraftRules(tagRules);
       setConfirmClearDb(false);
     }
-  }, [open, initialTab, thresholds]);
+  }, [open, initialTab, thresholds, tagRules]);
 
   if (!open) return null;
 
@@ -599,6 +635,94 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     className="px-3 py-1.5 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 text-xs cursor-pointer"
                   >
                     {t("settings.resetDefaults")}
+                  </button>
+                </div>
+
+                <div className="h-px bg-white/[0.06]" />
+
+                {/* Tag Aliases / Remapping */}
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="text-sm font-medium text-zinc-100">
+                      {t("settings.tagAliasesTitle")}
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                      {t("settings.tagAliasesDesc")}
+                    </p>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={draftRules.aliasesText}
+                    onChange={(e) =>
+                      setDraftRules((prev) => ({
+                        ...prev,
+                        aliasesText: e.target.value,
+                      }))
+                    }
+                    placeholder="fake_screenshot = screenshot"
+                    className="w-full bg-[#111113] border border-white/[0.07] rounded-lg px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-indigo-500/60"
+                  />
+                </div>
+
+                {/* Tag Blacklist / Ignored Danbooru Meta Noise */}
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="text-sm font-medium text-zinc-100">
+                      {t("settings.tagBlacklistTitle")}
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                      {t("settings.tagBlacklistDesc")}
+                    </p>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={draftRules.blacklistText}
+                    onChange={(e) =>
+                      setDraftRules((prev) => ({
+                        ...prev,
+                        blacklistText: e.target.value,
+                      }))
+                    }
+                    placeholder="commentary_request&#10;bad_pixiv_id&#10;translation_request"
+                    className="w-full bg-[#111113] border border-white/[0.07] rounded-lg px-3 py-2 text-xs font-mono text-zinc-100 placeholder:text-zinc-600 focus:outline-none focus:border-indigo-500/60"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingRules}
+                    onClick={async () => {
+                      setSavingRules(true);
+                      try {
+                        const res = await api.setTagRules(draftRules);
+                        setDraftRules(res.rules);
+                        onTagRulesSaved(res);
+                      } catch (err) {
+                        onToast(t("toast.error", { error: String(err) }));
+                      } finally {
+                        setSavingRules(false);
+                      }
+                    }}
+                    className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    {savingRules && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    )}
+                    <span>
+                      {savingRules
+                        ? t("settings.applyingTagRules")
+                        : t("settings.applyTagRules")}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={savingRules}
+                    onClick={() => setDraftRules({ ...DEFAULT_TAG_RULES })}
+                    className="px-3 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.1] disabled:opacity-50 text-zinc-200 text-xs cursor-pointer"
+                  >
+                    {t("settings.resetTagRules")}
                   </button>
                 </div>
               </div>

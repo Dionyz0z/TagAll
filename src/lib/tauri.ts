@@ -14,6 +14,8 @@ import type {
   SearchResponse,
   SmartView,
   TagCount,
+  TagRules,
+  TagRulesSaveResponse,
   TagThresholds,
 } from "../types/models";
 
@@ -122,6 +124,18 @@ export const api = {
     }),
   autocompleteTags: (prefix?: string, limit = 60) =>
     invoke<TagCount[]>("autocomplete_tags", { prefix, limit }),
+  renameOrMergeLibraryTag: (
+    oldName: string,
+    newName: string,
+    saveAsAlias: boolean
+  ) =>
+    invoke<number>("rename_or_merge_library_tag", {
+      oldName,
+      newName,
+      saveAsAlias,
+    }),
+  blacklistLibraryTag: (tagName: string) =>
+    invoke<number>("blacklist_library_tag", { tagName }),
 
   // Search & Smart Views
   queryImages: (params: SearchParams) =>
@@ -147,6 +161,9 @@ export const api = {
   getTagThresholds: () => invoke<TagThresholds>("get_tag_thresholds"),
   setTagThresholds: (thresholds: TagThresholds) =>
     invoke<TagThresholds>("set_tag_thresholds", { thresholds }),
+  getTagRules: () => invoke<TagRules>("get_tag_rules"),
+  setTagRules: (rules: TagRules) =>
+    invoke<TagRulesSaveResponse>("set_tag_rules", { rules }),
   clearLibraryDatabase: () => invoke<void>("clear_library_database"),
 
   // Renamer

@@ -1,8 +1,7 @@
 use crate::ai::ImageAiAnalysis;
 use crate::db::{
-    classify_tag_status, ensure_tag, get_queue_stats, load_tag_thresholds, sync_image_fts,
-    vector_index::encode_f32_blob,
-    QueueStats,
+    classify_tag_status, ensure_tag, get_queue_stats, load_tag_rules, load_tag_thresholds,
+    sync_image_fts, vector_index::encode_f32_blob, QueueStats, TagRules,
 };
 use crate::renamer::{execute_batch_rename, RenameOptions};
 use crate::state::SharedState;
@@ -48,31 +47,52 @@ fn persist_analysis(
     conn.execute("DELETE FROM ocr_blocks WHERE image_id = ?1", params![image_id])?;
 
     let thresholds = load_tag_thresholds(conn);
+    let tag_rules = load_tag_rules(conn);
+    let alias_map = tag_rules.parsed_aliases();
+    let blacklist_set = tag_rules.parsed_blacklist();
 
-    // Save CAFormer B36 tags classified against configured live thresholds
+    // Save CAFormer B36 tags classified against configured live thresholds, aliases & blacklist
     for pred in &analysis.caformer_tags {
-        let tag_id = ensure_tag(conn, &pred.name, &pred.category)?;
+        let Some(mapped_name) =
+            TagRules::transform_prediction(&pred.name, &alias_map, &blacklist_set)
+        else {
+            continue;
+        };
+        let effective_cat = if mapped_name != pred.name && pred.category == "meta" {
+            "general"
+        } else {
+            pred.category.as_str()
+        };
+        let tag_id = ensure_tag(conn, &mapped_name, effective_cat)?;
         if !protected_tag_ids.contains(&tag_id) {
-            let status = classify_tag_status(&pred.category, pred.confidence, &thresholds);
+            let status = classify_tag_status(effective_cat, pred.confidence, &thresholds);
             conn.execute(
-                "INSERT OR REPLACE INTO image_tags (image_id, tag_id, status, source, confidence)
-                 VALUES (?1, ?2, ?3, 'caformer', ?4)",
+                "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (?1, ?2, ?3, 'caformer', ?4)
+                 ON CONFLICT(image_id, tag_id) DO UPDATE SET
+                    status = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.status ELSE image_tags.status END,
+                    confidence = MAX(image_tags.confidence, excluded.confidence)",
                 params![image_id, tag_id, status, pred.confidence as f64],
             )?;
         }
     }
 
-    // Save SigLIP 2 zero-shot general/meme tags classified against configured live thresholds
+    // Save SigLIP 2 zero-shot general/meme tags classified against configured live thresholds, aliases & blacklist
     for (tag_name, score) in &analysis.siglip_tags {
-        let tag_id = ensure_tag(conn, tag_name, "general")?;
+        let Some(mapped_name) =
+            TagRules::transform_prediction(tag_name, &alias_map, &blacklist_set)
+        else {
+            continue;
+        };
+        let tag_id = ensure_tag(conn, &mapped_name, "general")?;
         if !protected_tag_ids.contains(&tag_id) {
             let status = classify_tag_status("general", *score, &thresholds);
             conn.execute(
                 "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
                  VALUES (?1, ?2, ?3, 'siglip2', ?4)
                  ON CONFLICT(image_id, tag_id) DO UPDATE SET
-                    confidence = MAX(image_tags.confidence, excluded.confidence),
-                    status = excluded.status",
+                    status = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.status ELSE image_tags.status END,
+                    confidence = MAX(image_tags.confidence, excluded.confidence)",
                 params![image_id, tag_id, status, *score as f64],
             )?;
         }

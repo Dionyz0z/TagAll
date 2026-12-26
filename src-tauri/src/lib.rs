@@ -62,8 +62,9 @@ pub fn run() {
             let shared_state = SharedState::initialize(app_data_dir, watch_tx)?;
 
             // Clean up any historical images whose tag_error came from the old OCR box sort total-order panic
+            // and apply default tag alias/blacklist rules once on existing databases
             {
-                let conn = shared_state.db.lock();
+                let mut conn = shared_state.db.lock();
                 let _ = conn.execute(
                     "UPDATE images
                      SET tag_status = CASE WHEN tagged_at IS NULL THEN 'untagged' ELSE 'done' END,
@@ -71,6 +72,15 @@ pub fn run() {
                      WHERE tag_status = 'error' AND tag_error LIKE '%total order%'",
                     [],
                 );
+                let rules_applied = get_setting(&conn, "tag_rules_migrated_v1")
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if !rules_applied {
+                    let rules = crate::db::load_tag_rules(&conn);
+                    let _ = crate::db::apply_tag_rules_to_db(&mut conn, &rules);
+                    let _ = set_setting(&conn, "tag_rules_migrated_v1", "1");
+                }
             }
 
             // Background listener for live file-system watcher events
@@ -269,6 +279,8 @@ pub fn run() {
             commands::tags::dismiss_suggestion_tag,
             commands::tags::promote_all_searchable_suggestions,
             commands::tags::autocomplete_tags,
+            commands::tags::rename_or_merge_library_tag,
+            commands::tags::blacklist_library_tag,
             commands::search::query_images,
             commands::search::find_similar_images,
             commands::search::get_smart_views,
@@ -277,6 +289,8 @@ pub fn run() {
             commands::settings::get_app_runtime_info,
             commands::settings::get_tag_thresholds,
             commands::settings::set_tag_thresholds,
+            commands::settings::get_tag_rules,
+            commands::settings::set_tag_rules,
             commands::settings::clear_library_database,
             commands::renamer::preview_batch_rename,
             commands::renamer::apply_batch_rename,

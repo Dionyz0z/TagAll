@@ -293,4 +293,23 @@ export const en: Record<string, string> = {
   "updater.portableHint": "Portable mode detected: download the new portable .zip from GitHub Releases so nothing gets installed into Windows.",
   "updater.openPortableRelease": "Download portable .zip",
   "updater.checkError": "Update check failed: {error}",
+
+  // Tag Aliases, Blacklist & Sidebar Rename/Merge
+  "settings.tagAliasesTitle": "Tag aliases & remapping",
+  "settings.tagAliasesDesc": "One rule per line (source_tag = target_tag). Applied automatically during AI tagging and retroactively to your database.",
+  "settings.tagBlacklistTitle": "Ignored tags (Blacklist)",
+  "settings.tagBlacklistDesc": "Suppress Danbooru site-meta noise (one tag per line or comma-separated). Manually confirmed tags are never deleted.",
+  "settings.applyTagRules": "Save & apply to library",
+  "settings.applyingTagRules": "Applying...",
+  "settings.resetTagRules": "Reset default rules",
+  "settings.tagRulesApplied": "Rules applied ({merged} remapped · {removed} ignored removed)",
+  "tagCtx.renameMerge": "Rename / Merge tag...",
+  "tagCtx.blacklist": "Ignore tag (Add to blacklist)",
+  "tagModal.title": "Rename or merge tag",
+  "tagModal.subtitle": "All {count} images tagged \"{tag}\" will be updated or merged into the target tag.",
+  "tagModal.targetLabel": "Target tag name",
+  "tagModal.saveAlias": "Remember as permanent alias rule ({old} = {new})",
+  "tagModal.apply": "Rename / Merge",
+  "toast.tagMerged": "Updated {count} images: {old} → {new}",
+  "toast.tagBlacklisted": "\"{tag}\" added to blacklist ({count} suggestions removed)",
 };
