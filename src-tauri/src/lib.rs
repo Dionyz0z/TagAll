@@ -81,6 +81,35 @@ pub fn run() {
                     let _ = crate::db::apply_tag_rules_to_db(&mut conn, &rules);
                     let _ = set_setting(&conn, "tag_rules_migrated_v1", "1");
                 }
+
+                // Clean up any existing unconfirmed text-gated UI/screenshot tags on already-OCR'd images with little/no text
+                let ocr_gate_cleaned = get_setting(&conn, "siglip_ocr_text_gate_v1")
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if !ocr_gate_cleaned {
+                    let rows: Vec<(i64, String)> = conn
+                        .prepare("SELECT id, ocr_full_text FROM images WHERE tag_status = 'done'")
+                        .and_then(|mut s| {
+                            let v: Vec<(i64, String)> = s
+                                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                                .flatten()
+                                .collect();
+                            Ok(v)
+                        })
+                        .unwrap_or_default();
+                    for (img_id, ocr_txt) in rows {
+                        let alnum = crate::ai::concepts::count_ocr_alnum_chars(&ocr_txt);
+                        if crate::ai::concepts::prune_text_gated_siglip_tags_for_image(&conn, img_id, alnum)
+                            .unwrap_or(0)
+                            > 0
+                        {
+                            let _ = crate::db::sync_image_fts(&conn, img_id);
+                        }
+                    }
+                    let _ = crate::db::prune_orphan_tags(&conn);
+                    let _ = set_setting(&conn, "siglip_ocr_text_gate_v1", "1");
+                }
             }
 
             // Background listener for live file-system watcher events

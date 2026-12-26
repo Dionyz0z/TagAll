@@ -255,6 +255,7 @@ impl Siglip2Engine {
                 tag: spec.tag.clone(),
                 category: spec.category.clone(),
                 is_custom: spec.is_custom,
+                min_ocr_chars: spec.min_ocr_chars,
                 embedding: emb,
             });
         }
@@ -294,6 +295,7 @@ impl Siglip2Engine {
     pub fn analyze_image(
         &mut self,
         img: &DynamicImage,
+        known_ocr_alnum_chars: Option<usize>,
     ) -> Result<(Vec<f32>, Vec<ZeroShotPrediction>)> {
         let img_emb = self.encode_image(img)?;
 
@@ -304,6 +306,13 @@ impl Siglip2Engine {
             if item.embedding.len() != img_emb.len() {
                 continue;
             }
+            // OCR text gate: suppress UI/screenshot/caption concepts when PP-OCR confirmed little/no text
+            if let Some(ocr_chars) = known_ocr_alnum_chars {
+                if item.min_ocr_chars > 0 && ocr_chars < item.min_ocr_chars {
+                    continue;
+                }
+            }
+
             let cos: f32 = img_emb
                 .iter()
                 .zip(item.embedding.iter())
@@ -315,13 +324,13 @@ impl Siglip2Engine {
             if cos > best_cos {
                 best_cos = cos;
             }
-            // Calibrate SigLIP 2 cosine similarity (~0.09..0.22 across Base/Large/So400m/Giant)
-            // onto the exact same [0.15..0.99] threshold scale used by CAFormer & live sliders:
-            //   cos ≈ 0.090 -> ~0.19 (stored >= 0.15 for live sliders, hidden at default 0.25)
-            //   cos ≈ 0.105 -> ~0.29 (Uncertain general >= 0.25)
-            //   cos ≈ 0.128 -> ~0.50 (Searchable general >= 0.50 / Uncertain character >= 0.50)
-            //   cos ≈ 0.157 -> ~0.75 (Searchable character >= 0.75)
-            let calibrated = (1.0 / (1.0 + (-((cos - 0.128) * 38.0)).exp())).clamp(0.0, 0.99);
+            // Steep SigLIP 2 logit curve (midpoint = 0.140, scale = 58.0):
+            //   cos ≈ 0.100 ->  8.9% (< 0.15 floor -> noise completely dropped)
+            //   cos ≈ 0.128 -> 33.3% (Uncertain general >= 0.25)
+            //   cos ≈ 0.140 -> 50.0% (Searchable general >= 0.50)
+            //   cos ≈ 0.160 -> 76.1% (Searchable character >= 0.75, e.g. Pepe / Wojak)
+            //   cos ≈ 0.185 -> 93.1% (Strong hit)
+            let calibrated = (1.0 / (1.0 + (-((cos - 0.140) * 58.0)).exp())).clamp(0.0, 0.99);
             if calibrated >= TAG_STORE_FLOOR {
                 raw_hits.push((item, cos, calibrated));
             }
@@ -331,7 +340,7 @@ impl Siglip2Engine {
         let mut scored: Vec<ZeroShotPrediction> = raw_hits
             .into_iter()
             .filter_map(|(item, cos, calibrated)| {
-                let max_drop = if item.is_custom { 0.09 } else { 0.07 };
+                let max_drop = if item.is_custom { 0.075 } else { 0.055 };
                 if cos >= best_cos - max_drop {
                     Some(ZeroShotPrediction {
                         name: item.tag.clone(),

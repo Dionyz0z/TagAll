@@ -112,6 +112,7 @@ pub fn clear_image_ocr(
         params![image_id],
     )
     .map_err(|e| e.to_string())?;
+    let _ = crate::ai::concepts::prune_text_gated_siglip_tags_for_image(&conn, image_id, 0);
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
     state.get_image_detail_resolved(&conn, image_id)
 }
@@ -153,6 +154,8 @@ pub fn delete_ocr_block(
         )
         .map_err(|e| e.to_string())?;
     }
+    let rem_alnum = crate::ai::concepts::count_ocr_alnum_chars(&joined);
+    let _ = crate::ai::concepts::prune_text_gated_siglip_tags_for_image(&conn, image_id, rem_alnum);
 
     sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
     state.get_image_detail_resolved(&conn, image_id)
@@ -179,6 +182,7 @@ pub fn clear_batch_ocr(
             params![image_id],
         )
         .map_err(|e| e.to_string())?;
+        let _ = crate::ai::concepts::prune_text_gated_siglip_tags_for_image(&conn, image_id, 0);
         sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
     }
     Ok(cleared)

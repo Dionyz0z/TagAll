@@ -12,6 +12,7 @@ pub struct ConceptSpec {
     pub category: String,
     pub prompt: String,
     pub is_custom: bool,
+    pub min_ocr_chars: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -19,7 +20,92 @@ pub struct CompiledConcept {
     pub tag: String,
     pub category: String,
     pub is_custom: bool,
+    pub min_ocr_chars: usize,
     pub embedding: Vec<f32>,
+}
+
+pub fn count_ocr_alnum_chars(text: &str) -> usize {
+    text.chars().filter(|c| c.is_alphanumeric()).count()
+}
+
+/// Minimum alphanumeric OCR characters required when PP-OCRv6s has inspected the image.
+/// Prevents textless artworks (e.g. an anime close-up) or single-word watermarks from ever
+/// receiving text/UI screenshot tags like `4chan_screenshot` or `discord_screenshot`.
+pub fn min_ocr_chars_for_tag(tag: &str) -> usize {
+    match tag {
+        // Text-heavy platform threads, chat UIs, terminals, code & documents
+        "4chan_screenshot"
+        | "greentext"
+        | "discord_screenshot"
+        | "twitter_screenshot"
+        | "reddit_screenshot"
+        | "chat_log"
+        | "code_editor"
+        | "terminal_console"
+        | "blue_screen_of_death"
+        | "spreadsheet"
+        | "infographic"
+        | "document_page"
+        | "receipt_invoice"
+        | "iceberg_chart"
+        | "starter_pack_meme" => 12,
+
+        // Short-caption memes & social/video UI overlays
+        "caption_meme"
+        | "impact_font_meme"
+        | "demotivational_poster"
+        | "tier_list"
+        | "alignment_chart"
+        | "political_compass_meme"
+        | "change_my_mind_meme"
+        | "youtube_screenshot"
+        | "tiktok_screenshot"
+        | "instagram_screenshot"
+        | "twitch_stream"
+        | "error_dialog"
+        | "chart_graph"
+        | "news_headline" => 6,
+
+        _ => 0,
+    }
+}
+
+pub fn prune_text_gated_siglip_tags_for_image(
+    conn: &rusqlite::Connection,
+    image_id: i64,
+    ocr_alnum_chars: usize,
+) -> rusqlite::Result<usize> {
+    let mut stmt = conn.prepare(
+        "SELECT it.tag_id, t.name
+         FROM image_tags it
+         JOIN tags t ON t.id = it.tag_id
+         WHERE it.image_id = ?1
+           AND it.source = 'siglip2'
+           AND it.status NOT IN ('confirmed', 'dismissed')",
+    )?;
+    let to_remove: Vec<i64> = stmt
+        .query_map(rusqlite::params![image_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .flatten()
+        .filter_map(|(tid, tname)| {
+            let req = min_ocr_chars_for_tag(&tname);
+            if req > 0 && ocr_alnum_chars < req {
+                Some(tid)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    let mut deleted = 0usize;
+    for tid in to_remove {
+        deleted += conn.execute(
+            "DELETE FROM image_tags WHERE image_id = ?1 AND tag_id = ?2",
+            rusqlite::params![image_id, tid],
+        )?;
+    }
+    Ok(deleted)
 }
 
 /// Curated high-signal concepts where Danbooru/CAFormer is blind:
@@ -258,11 +344,13 @@ pub fn parse_custom_concepts(custom_text: &str) -> Vec<ConceptSpec> {
             Some(d) => d.to_string(),
             None => raw_tag.replace('_', " "),
         };
+        let min_ocr_chars = min_ocr_chars_for_tag(&tag);
         specs.push(ConceptSpec {
             tag,
             category: "general".to_string(),
             prompt: format!("this is a photo or illustration of {desc}."),
             is_custom: true,
+            min_ocr_chars,
         });
     }
     specs
@@ -283,6 +371,7 @@ pub fn build_all_concept_specs(custom_text: &str) -> Vec<ConceptSpec> {
                 category: cat.to_string(),
                 prompt: format!("this is a photo of {desc}."),
                 is_custom: false,
+                min_ocr_chars: min_ocr_chars_for_tag(tag),
             });
         }
     }
@@ -357,6 +446,7 @@ pub fn try_load_cached_concepts(
             tag: spec.tag.clone(),
             category: spec.category.clone(),
             is_custom: spec.is_custom,
+            min_ocr_chars: spec.min_ocr_chars,
             embedding: emb,
         });
     }
@@ -440,9 +530,14 @@ mod tests {
                 tag: s.tag.clone(),
                 category: s.category.clone(),
                 is_custom: s.is_custom,
+                min_ocr_chars: s.min_ocr_chars,
                 embedding: vec![0.25f32; 256],
             })
             .collect();
+
+        let chan = specs.iter().find(|s| s.tag == "4chan_screenshot").unwrap();
+        assert!(chan.min_ocr_chars >= 10);
+        assert_eq!(pepe.min_ocr_chars, 0);
 
         save_cached_concepts(tmp.path(), "siglip2_so400m", &specs, &fake_compiled).unwrap();
         let loaded = try_load_cached_concepts(tmp.path(), "siglip2_so400m", &specs)
@@ -452,5 +547,55 @@ mod tests {
 
         // Changing model_id must miss the cache (model-agnostic isolation)
         assert!(try_load_cached_concepts(tmp.path(), "siglip2_giant", &specs).is_none());
+    }
+
+    #[test]
+    fn test_ocr_text_gate_prunes_false_ui_screenshot_tags() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::db::schema::init_schema(&conn).unwrap();
+        conn.execute("INSERT INTO folders (id, path) VALUES (1, 'C:\\Art')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (1, 1, 'C:\\Art\\2b.png', '2b.png', '2b.png', 'sha')",
+            [],
+        )
+        .unwrap();
+
+        let t_4chan = crate::db::ensure_tag(&conn, "4chan_screenshot", "general").unwrap();
+        let t_pepe = crate::db::ensure_tag(&conn, "pepe_the_frog", "character").unwrap();
+        let t_confirmed_ui = crate::db::ensure_tag(&conn, "discord_screenshot", "general").unwrap();
+
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'searchable_suggestion', 'siglip2', 0.58)",
+            rusqlite::params![t_4chan],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'searchable_suggestion', 'siglip2', 0.80)",
+            rusqlite::params![t_pepe],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'confirmed', 'siglip2', 1.0)",
+            rusqlite::params![t_confirmed_ui],
+        )
+        .unwrap();
+
+        // Textless image (0 OCR chars) -> 4chan_screenshot removed, pepe_the_frog & confirmed tag preserved
+        let removed = prune_text_gated_siglip_tags_for_image(&conn, 1, 0).unwrap();
+        assert_eq!(removed, 1);
+
+        let remaining: Vec<String> = conn
+            .prepare("SELECT t.name FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE it.image_id = 1 ORDER BY t.name")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .flatten()
+            .collect();
+        assert_eq!(remaining, vec!["discord_screenshot", "pepe_the_frog"]);
     }
 }

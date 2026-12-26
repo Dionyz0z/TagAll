@@ -254,13 +254,14 @@ impl AiRuntime {
     pub fn analyze_semantic_only(
         &mut self,
         img: &DynamicImage,
+        known_ocr_alnum_chars: Option<usize>,
     ) -> Result<Option<(ModelId, Vec<f32>, Vec<ZeroShotPrediction>)>> {
         self.last_used = Instant::now();
         let model = self.semantic_model;
         let Some(siglip) = self.ensure_siglip2()? else {
             return Ok(None);
         };
-        let (emb, zs_tags) = siglip.analyze_image(img)?;
+        let (emb, zs_tags) = siglip.analyze_image(img, known_ocr_alnum_chars)?;
         Ok(Some((model, emb, zs_tags)))
     }
 
@@ -272,6 +273,7 @@ impl AiRuntime {
         let mut semantic_model_id = None;
         let mut embedding = None;
         let mut ocr_lines = Vec::new();
+        let mut known_ocr_alnum_chars: Option<usize> = None;
 
         if let Some(caformer) = self.ensure_caformer()? {
             let out = caformer.predict(img)?;
@@ -279,16 +281,23 @@ impl AiRuntime {
             caformer_tags = out.tags;
         }
 
+        // Run PP-OCR before SigLIP 2 so UI/text-dependent concepts (`4chan_screenshot`, `discord_screenshot`, etc.)
+        // are automatically gated by whether actual readable text exists in the image.
+        if let Some(ocr) = self.ensure_pp_ocr()? {
+            ocr_lines = ocr.recognize(img)?;
+            let total_alnum: usize = ocr_lines
+                .iter()
+                .map(|l| crate::ai::concepts::count_ocr_alnum_chars(&l.text))
+                .sum();
+            known_ocr_alnum_chars = Some(total_alnum);
+        }
+
         let active_sem = self.semantic_model;
         if let Some(siglip) = self.ensure_siglip2()? {
-            let (emb, zs_tags) = siglip.analyze_image(img)?;
+            let (emb, zs_tags) = siglip.analyze_image(img, known_ocr_alnum_chars)?;
             embedding = Some(emb);
             siglip_tags = zs_tags;
             semantic_model_id = Some(active_sem.as_str().to_string());
-        }
-
-        if let Some(ocr) = self.ensure_pp_ocr()? {
-            ocr_lines = ocr.recognize(img)?;
         }
 
         Ok(ImageAiAnalysis {

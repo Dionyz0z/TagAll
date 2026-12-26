@@ -1,4 +1,5 @@
 use crate::ai::{
+    concepts::count_ocr_alnum_chars,
     model_manager::{download_model_bundle, list_models_status, ModelId, ModelInfoDto},
     worker::persist_semantic_only,
 };
@@ -181,13 +182,14 @@ pub async fn reindex_semantic_embeddings(
         ));
     }
 
+    let ocr_installed = ModelId::PpOcrV6s.is_installed(&root);
     let model_id_str = active_model.as_str().to_string();
-    let targets: Vec<(i64, String)> = {
+    let targets: Vec<(i64, String, String, String)> = {
         let conn = state.db.lock();
         let sql = if force_all {
-            "SELECT id, file_path FROM images ORDER BY id ASC"
+            "SELECT id, file_path, ocr_full_text, tag_status FROM images ORDER BY id ASC"
         } else {
-            "SELECT i.id, i.file_path
+            "SELECT i.id, i.file_path, i.ocr_full_text, i.tag_status
              FROM images i
              WHERE NOT EXISTS (
                  SELECT 1 FROM image_embeddings ie
@@ -197,13 +199,25 @@ pub async fn reindex_semantic_embeddings(
         };
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let mapped = if force_all {
-            stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
-                .map_err(|e| e.to_string())?
-                .flatten()
-                .collect()
+            stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect()
         } else {
             stmt.query_map(params![model_id_str], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
             })
             .map_err(|e| e.to_string())?
             .flatten()
@@ -231,13 +245,21 @@ pub async fn reindex_semantic_embeddings(
 
     let updated = tokio::task::spawn_blocking(move || -> Result<usize, String> {
         let mut done = 0usize;
-        for (idx, (image_id, fpath)) in targets.iter().enumerate() {
+        for (idx, (image_id, fpath, ocr_full_text, tag_status)) in targets.iter().enumerate() {
+            let known_ocr_chars = if !ocr_full_text.is_empty() {
+                Some(count_ocr_alnum_chars(ocr_full_text))
+            } else if ocr_installed && tag_status == "done" {
+                Some(0)
+            } else {
+                None
+            };
+
             let p = Path::new(fpath);
             if p.is_file() {
                 if let Ok(img) = crate::indexer::media::decode_image_forgiving(p) {
                     let sem_res = {
                         let mut ai = st.ai.lock();
-                        ai.analyze_semantic_only(&img)
+                        ai.analyze_semantic_only(&img, known_ocr_chars)
                     };
                     if let Ok(Some((run_model, emb, zs_tags))) = sem_res {
                         let run_mid = run_model.as_str();
