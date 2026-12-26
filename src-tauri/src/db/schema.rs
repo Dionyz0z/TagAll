@@ -90,8 +90,6 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             PRIMARY KEY (image_id, model_id)
         );
 
-        CREATE INDEX IF NOT EXISTS idx_image_embeddings_model ON image_embeddings(model_id);
-
         CREATE TABLE IF NOT EXISTS rename_history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             batch_id TEXT NOT NULL,
@@ -211,6 +209,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
     if !has_model_col {
         conn.execute_batch(
             r#"
+            DROP TABLE IF EXISTS image_embeddings_legacy;
             ALTER TABLE image_embeddings RENAME TO image_embeddings_legacy;
             CREATE TABLE image_embeddings (
                 image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
@@ -219,7 +218,6 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
                 vector BLOB NOT NULL,
                 PRIMARY KEY (image_id, model_id)
             );
-            CREATE INDEX IF NOT EXISTS idx_image_embeddings_model ON image_embeddings(model_id);
             INSERT INTO image_embeddings (image_id, model_id, dim, vector)
             SELECT image_id, 'siglip2_base', dim, vector FROM image_embeddings_legacy;
             DROP TABLE image_embeddings_legacy;
@@ -227,5 +225,66 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         )?;
     }
 
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_image_embeddings_model ON image_embeddings(model_id);",
+    )?;
+
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_legacy_v012_image_embeddings_migration() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        // Simulate existing v0.1.2 database where image_embeddings had NO model_id column
+        conn.execute_batch(
+            r#"
+            CREATE TABLE folders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL UNIQUE,
+                auto_tag INTEGER NOT NULL DEFAULT 0,
+                auto_rename INTEGER NOT NULL DEFAULT 0,
+                rename_template TEXT NOT NULL DEFAULT '{id}_{tags}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                folder_id INTEGER NOT NULL REFERENCES folders(id) ON DELETE CASCADE,
+                file_path TEXT NOT NULL UNIQUE,
+                file_name TEXT NOT NULL,
+                original_name TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                rating TEXT NOT NULL DEFAULT 'general',
+                tag_status TEXT NOT NULL DEFAULT 'untagged',
+                tagged_at TEXT
+            );
+            CREATE TABLE image_embeddings (
+                image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+                dim INTEGER NOT NULL,
+                vector BLOB NOT NULL
+            );
+            INSERT INTO folders (id, path) VALUES (1, 'C:\Existing');
+            INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+            VALUES (42, 1, 'C:\Existing\meme.png', 'meme.png', 'meme.png', 'abc');
+            INSERT INTO image_embeddings (image_id, dim, vector) VALUES (42, 768, X'0000003F');
+            "#,
+        )?;
+
+        // Must upgrade cleanly without "no such column: model_id" and remain idempotent
+        init_schema(&conn)?;
+        init_schema(&conn)?;
+
+        let (mid, dim): (String, i64) = conn.query_row(
+            "SELECT model_id, dim FROM image_embeddings WHERE image_id = 42",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(mid, "siglip2_base");
+        assert_eq!(dim, 768);
+        Ok(())
+    }
 }
