@@ -63,14 +63,19 @@ impl VectorIndex {
         Some(self.data[start..start + self.dim].to_vec())
     }
 
-    pub fn load_from_conn(&mut self, conn: &Connection) -> Result<usize> {
+    pub fn load_from_conn(&mut self, conn: &Connection, model_id: &str) -> Result<usize> {
         self.ids.clear();
         self.data.clear();
         self.id_to_pos.clear();
         self.dim = 0;
 
-        let mut stmt = conn.prepare("SELECT image_id, dim, vector FROM image_embeddings")?;
-        let rows = stmt.query_map([], |row| {
+        let mut stmt = conn.prepare(
+            "SELECT ie.image_id, ie.dim, ie.vector
+             FROM image_embeddings ie
+             JOIN images i ON i.id = ie.image_id
+             WHERE ie.model_id = ?1",
+        )?;
+        let rows = stmt.query_map(rusqlite::params![model_id], |row| {
             let id: i64 = row.get(0)?;
             let dim: usize = row.get::<_, i64>(1)? as usize;
             let blob: Vec<u8> = row.get(2)?;

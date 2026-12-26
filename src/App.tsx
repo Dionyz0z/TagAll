@@ -432,8 +432,9 @@ export const App: React.FC = () => {
         const updatedId = ev.payload;
         runSearch();
         api.autocompleteTags(undefined, 80).then(setTopTags);
-        if (activeImageId === updatedId) {
-          api.getImageDetails(updatedId).then(setActiveDetail);
+        api.getModelsOverview().then(setModelsOverview);
+        if (activeImageId !== null && (updatedId === 0 || activeImageId === updatedId)) {
+          api.getImageDetails(activeImageId).then(setActiveDetail);
         }
       }),
       listen<number>("library://image-added", () => {
@@ -1278,6 +1279,29 @@ export const App: React.FC = () => {
         }}
         onClose={() => setShowSettings(false)}
         onDownloadModel={handleDownloadModel}
+        onSelectSemanticModel={async (modelId) => {
+          try {
+            const updated = await api.setActiveSemanticModel(modelId);
+            setModelsOverview(updated);
+            await runSearch();
+            const picked = updated.models.find((m) => m.id === modelId);
+            showToast(
+              t("settings.presetSwitched", {
+                name: picked?.name || modelId,
+              })
+            );
+          } catch (err) {
+            showToast(t("toast.error", { error: String(err) }));
+          }
+        }}
+        onSemanticReindexed={async (count) => {
+          await refreshSidebarMeta();
+          await runSearch();
+          if (activeImageId !== null) {
+            api.getImageDetails(activeImageId).then(setActiveDetail);
+          }
+          showToast(t("settings.reindexDone", { count }));
+        }}
         onChangeModelsDir={async (newPath) => {
           const updated = await api.setCustomModelsDir(newPath);
           setModelsOverview(updated);

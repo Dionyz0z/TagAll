@@ -56,7 +56,7 @@
 Built with **Rust + Tauri v2**, **React + TypeScript**, **SQLite (FTS5)**, and **ONNX Runtime (`ort` v2 via DirectML)**:
 
 1. **Art / Anime / General Tagging — CAFormer B36 (`caformer_b36.dbv4-full`):** 12,476 Danbooru v4 tags in `snake_case` (characters, traits, outfits, NSFW rating).
-2. **Semantic Search & Meme/Photo Tags — SigLIP 2 Base (`384×384`):** Multilingual 768-D embeddings (EN & DE) for meaning search, visual similarity search, and zero-shot general/meme tags.
+2. **Semantic Search & Zero-Shot Meme/Custom Tags — SigLIP 2 Presets (`Base` up to `Giant` & `So400m 512px`):** Multilingual embeddings (EN & DE) for meaning search, visual similarity search, and 180+ zero-shot meme/gaming/real-world concepts + user-editable `custom_tags.txt` (0 MB extra VRAM).
 3. **Text Recognition — PP-OCRv6s / Latin:** 50-language local OCR for memes, comics, tweets, and screenshots (with per-line/full clear and noise filtering).
 
 ### Technical Highlights

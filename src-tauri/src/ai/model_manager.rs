@@ -1,39 +1,86 @@
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::io::AsyncWriteExt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelId {
     CaformerB36,
-    Siglip2Base,
     PpOcrV6s,
+    Siglip2Giant,
+    Siglip2So400m512,
+    Siglip2So400m,
+    Siglip2Large,
+    Siglip2Base,
 }
 
 impl ModelId {
-    pub fn all() -> [ModelId; 3] {
+    /// Core models + all 5 SigLIP 2 semantic presets (ordered Best-First for semantic presets)
+    pub fn all() -> [ModelId; 7] {
         [
             ModelId::CaformerB36,
-            ModelId::Siglip2Base,
             ModelId::PpOcrV6s,
+            ModelId::Siglip2Giant,
+            ModelId::Siglip2So400m512,
+            ModelId::Siglip2So400m,
+            ModelId::Siglip2Large,
+            ModelId::Siglip2Base,
         ]
+    }
+
+    pub fn semantic_presets() -> [ModelId; 5] {
+        [
+            ModelId::Siglip2Giant,
+            ModelId::Siglip2So400m512,
+            ModelId::Siglip2So400m,
+            ModelId::Siglip2Large,
+            ModelId::Siglip2Base,
+        ]
+    }
+
+    pub fn is_semantic(&self) -> bool {
+        matches!(
+            self,
+            ModelId::Siglip2Giant
+                | ModelId::Siglip2So400m512
+                | ModelId::Siglip2So400m
+                | ModelId::Siglip2Large
+                | ModelId::Siglip2Base
+        )
+    }
+
+    pub fn role(&self) -> &'static str {
+        match self {
+            ModelId::CaformerB36 => "tagger",
+            ModelId::PpOcrV6s => "ocr",
+            _ => "semantic",
+        }
     }
 
     pub fn as_str(&self) -> &'static str {
         match self {
             ModelId::CaformerB36 => "caformer_b36",
-            ModelId::Siglip2Base => "siglip2_base",
             ModelId::PpOcrV6s => "pp_ocrv6s",
+            ModelId::Siglip2Giant => "siglip2_giant",
+            ModelId::Siglip2So400m512 => "siglip2_so400m_512",
+            ModelId::Siglip2So400m => "siglip2_so400m",
+            ModelId::Siglip2Large => "siglip2_large",
+            ModelId::Siglip2Base => "siglip2_base",
         }
     }
 
     pub fn from_id(s: &str) -> Result<Self> {
         match s {
             "caformer_b36" => Ok(ModelId::CaformerB36),
-            "siglip2_base" => Ok(ModelId::Siglip2Base),
             "pp_ocrv6s" => Ok(ModelId::PpOcrV6s),
+            "siglip2_giant" => Ok(ModelId::Siglip2Giant),
+            "siglip2_so400m_512" => Ok(ModelId::Siglip2So400m512),
+            "siglip2_so400m" => Ok(ModelId::Siglip2So400m),
+            "siglip2_large" => Ok(ModelId::Siglip2Large),
+            "siglip2_base" => Ok(ModelId::Siglip2Base),
             _ => Err(anyhow!("Unknown model ID: {s}")),
         }
     }
@@ -45,8 +92,12 @@ impl ModelId {
     pub fn display_name(&self) -> &'static str {
         match self {
             ModelId::CaformerB36 => "CAFormer B36 (Art & Anime/NSFW Tagger)",
-            ModelId::Siglip2Base => "SigLIP 2 Base 384px (Semantic Search & Meme Tags)",
             ModelId::PpOcrV6s => "PP-OCRv6s / Latin (Text Recognition & Memes)",
+            ModelId::Siglip2Giant => "SigLIP 2 Giant",
+            ModelId::Siglip2So400m512 => "SigLIP 2 So400m, 512 px",
+            ModelId::Siglip2So400m => "SigLIP 2 So400m",
+            ModelId::Siglip2Large => "SigLIP 2 Large",
+            ModelId::Siglip2Base => "SigLIP 2 Base",
         }
     }
 
@@ -55,11 +106,23 @@ impl ModelId {
             ModelId::CaformerB36 => {
                 "12,476 Danbooru v4 tags in snake_case (characters, outfits, traits, NSFW rating)."
             }
-            ModelId::Siglip2Base => {
-                "Multilingual 768-D vector search (English & German) + zero-shot tags for memes, screenshots, and photos."
-            }
             ModelId::PpOcrV6s => {
                 "Reads text inside memes, comics, speech bubbles, and UI screenshots across 50 languages."
+            }
+            ModelId::Siglip2Giant => {
+                "Ranked highest · 1536-D · 384 px · ~2.5× indexing time"
+            }
+            ModelId::Siglip2So400m512 => {
+                "Ranked higher for small UI & text details · 1152-D · 512 px · ~1.9× indexing time"
+            }
+            ModelId::Siglip2So400m => {
+                "Sweet spot quality & speed · 1152-D · 384 px"
+            }
+            ModelId::Siglip2Large => {
+                "Strong multilingual accuracy, moderate memory · 1024-D · 384 px"
+            }
+            ModelId::Siglip2Base => {
+                "Fastest & lightest preset (default) · 768-D · 384 px"
             }
         }
     }
@@ -67,8 +130,56 @@ impl ModelId {
     pub fn approx_size_mb(&self) -> u32 {
         match self {
             ModelId::CaformerB36 => 270,
-            ModelId::Siglip2Base => 385,
             ModelId::PpOcrV6s => 25,
+            ModelId::Siglip2Giant => 3750,
+            ModelId::Siglip2So400m512 => 2280,
+            ModelId::Siglip2So400m => 2275,
+            ModelId::Siglip2Large => 1765,
+            ModelId::Siglip2Base => 745,
+        }
+    }
+
+    pub fn vram_hint(&self) -> &'static str {
+        match self {
+            ModelId::CaformerB36 => "~0.6 GB",
+            ModelId::PpOcrV6s => "~0.2 GB",
+            ModelId::Siglip2Giant => "~6.0 GB",
+            ModelId::Siglip2So400m512 => "~4.0 GB",
+            ModelId::Siglip2So400m => "≥ 0.9 GB",
+            ModelId::Siglip2Large => "≥ 0.6 GB",
+            ModelId::Siglip2Base => "≥ 0.3 GB",
+        }
+    }
+
+    pub fn siglip_hf_repo(&self) -> Option<&'static str> {
+        match self {
+            ModelId::Siglip2Giant => Some("onnx-community/siglip2-giant-opt-patch16-384-ONNX"),
+            ModelId::Siglip2So400m512 => Some("onnx-community/siglip2-so400m-patch16-512-ONNX"),
+            ModelId::Siglip2So400m => Some("onnx-community/siglip2-so400m-patch14-384-ONNX"),
+            ModelId::Siglip2Large => Some("onnx-community/siglip2-large-patch16-384-ONNX"),
+            ModelId::Siglip2Base => Some("onnx-community/siglip2-base-patch16-384-ONNX"),
+            _ => None,
+        }
+    }
+
+    pub fn siglip_image_size(&self) -> Option<u32> {
+        match self {
+            ModelId::Siglip2So400m512 => Some(512),
+            ModelId::Siglip2Giant
+            | ModelId::Siglip2So400m
+            | ModelId::Siglip2Large
+            | ModelId::Siglip2Base => Some(384),
+            _ => None,
+        }
+    }
+
+    pub fn embedding_dim(&self) -> Option<usize> {
+        match self {
+            ModelId::Siglip2Giant => Some(1536),
+            ModelId::Siglip2So400m512 | ModelId::Siglip2So400m => Some(1152),
+            ModelId::Siglip2Large => Some(1024),
+            ModelId::Siglip2Base => Some(768),
+            _ => None,
         }
     }
 
@@ -76,31 +187,56 @@ impl ModelId {
         let dir = models_root.join(self.folder_name());
         match self {
             ModelId::CaformerB36 => {
-                dir.join("model.onnx").is_file() && dir.join("selected_tags.csv").is_file()
-            }
-            ModelId::Siglip2Base => {
-                let has_vis = dir.join("vision_model.onnx").is_file()
-                    || dir.join("vision_model_fp16.onnx").is_file();
-                let has_txt = dir.join("text_model.onnx").is_file()
-                    || dir.join("text_model_fp16.onnx").is_file();
-                has_vis && has_txt && dir.join("tokenizer.json").is_file()
+                onnx_weight_file_ready(&dir, "model.onnx") && dir.join("selected_tags.csv").is_file()
             }
             ModelId::PpOcrV6s => {
                 let has_dict = dir.join("rec.yml").is_file() || dir.join("dict.txt").is_file();
                 dir.join("det.onnx").is_file() && dir.join("rec.onnx").is_file() && has_dict
             }
+            _ if self.is_semantic() => {
+                let has_vis = onnx_weight_file_ready(&dir, "vision_model_fp16.onnx")
+                    || onnx_weight_file_ready(&dir, "vision_model.onnx");
+                let has_txt = onnx_weight_file_ready(&dir, "text_model_fp16.onnx")
+                    || onnx_weight_file_ready(&dir, "text_model.onnx");
+                has_vis && has_txt && dir.join("tokenizer.json").is_file()
+            }
+            _ => false,
         }
     }
+}
+
+fn onnx_weight_file_ready(dir: &Path, name: &str) -> bool {
+    let p = dir.join(name);
+    let Ok(meta) = std::fs::metadata(&p) else {
+        return false;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return false;
+    }
+    // External-data ONNX graphs (such as SigLIP 2 Giant vision_model_fp16.onnx) have a < 16 MB
+    // graph header and store weights in `{name}_data`. Ensure the companion weights file is complete.
+    if meta.len() < 16 * 1024 * 1024 {
+        let data_p = dir.join(format!("{name}_data"));
+        return std::fs::metadata(&data_p)
+            .map(|m| m.is_file() && m.len() > 16 * 1024 * 1024)
+            .unwrap_or(false);
+    }
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelInfoDto {
     pub id: String,
+    pub role: String,
     pub name: String,
     pub description: String,
     pub approx_size_mb: u32,
+    pub vram_hint: String,
+    pub embedding_dim: Option<usize>,
+    pub image_size: Option<u32>,
     pub installed: bool,
+    pub indexed_count: i64,
     pub local_dir: String,
 }
 
@@ -115,17 +251,27 @@ pub struct DownloadProgressEvent {
     pub status: String,
 }
 
-pub fn list_models_status(models_root: &Path) -> Vec<ModelInfoDto> {
+pub fn list_models_status(
+    models_root: &Path,
+    indexed_by_model: &HashMap<String, i64>,
+) -> Vec<ModelInfoDto> {
     ModelId::all()
         .into_iter()
         .map(|m| {
             let dir = models_root.join(m.folder_name());
+            let id_str = m.as_str().to_string();
+            let indexed_count = indexed_by_model.get(&id_str).copied().unwrap_or(0);
             ModelInfoDto {
-                id: m.as_str().to_string(),
+                id: id_str,
+                role: m.role().to_string(),
                 name: m.display_name().to_string(),
                 description: m.description().to_string(),
                 approx_size_mb: m.approx_size_mb(),
+                vram_hint: m.vram_hint().to_string(),
+                embedding_dim: m.embedding_dim(),
+                image_size: m.siglip_image_size(),
                 installed: m.is_installed(models_root),
+                indexed_count,
                 local_dir: dir.to_string_lossy().to_string(),
             }
         })
@@ -139,9 +285,15 @@ struct HfTreeEntry {
     entry_type: String,
 }
 
-async fn list_hf_repo_files(client: &reqwest::Client, repo: &str, subpath: Option<&str>) -> Result<Vec<String>> {
+async fn list_hf_repo_files(
+    client: &reqwest::Client,
+    repo: &str,
+    subpath: Option<&str>,
+) -> Result<Vec<String>> {
     let url = match subpath {
-        Some(sub) if !sub.is_empty() => format!("https://huggingface.co/api/models/{repo}/tree/main/{sub}"),
+        Some(sub) if !sub.is_empty() => {
+            format!("https://huggingface.co/api/models/{repo}/tree/main/{sub}")
+        }
         _ => format!("https://huggingface.co/api/models/{repo}/tree/main"),
     };
     let resp = client
@@ -189,10 +341,7 @@ where
         .with_context(|| format!("Download failed: {url}"))?;
 
     if !resp.status().is_success() {
-        return Err(anyhow!(
-            "HTTP {} while downloading {url}",
-            resp.status()
-        ));
+        return Err(anyhow!("HTTP {} while downloading {url}", resp.status()));
     }
 
     let total = resp.content_length().unwrap_or(0);
@@ -245,6 +394,111 @@ where
     Ok(())
 }
 
+async fn download_siglip2_repo<F>(
+    client: &reqwest::Client,
+    id_str: &str,
+    repo: &str,
+    target_dir: &Path,
+    on_progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(DownloadProgressEvent),
+{
+    let onnx_files = list_hf_repo_files(client, repo, Some("onnx")).await?;
+
+    // Prefer fp16 weights for fast GPU DirectML execution & half download size, fallback to fp32
+    let vision_remote = if onnx_files.iter().any(|f| f == "onnx/vision_model_fp16.onnx") {
+        "onnx/vision_model_fp16.onnx"
+    } else {
+        "onnx/vision_model.onnx"
+    };
+    let vision_local_name = Path::new(vision_remote)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    download_hf_file(
+        client,
+        id_str,
+        repo,
+        vision_remote,
+        &target_dir.join(&vision_local_name),
+        on_progress,
+    )
+    .await?;
+
+    // Companion .onnx_data external weights file (required for Giant vision_model_fp16.onnx_data)
+    let vision_data_remote = format!("{vision_remote}_data");
+    if onnx_files.iter().any(|f| f == &vision_data_remote) {
+        download_hf_file(
+            client,
+            id_str,
+            repo,
+            &vision_data_remote,
+            &target_dir.join(format!("{vision_local_name}_data")),
+            on_progress,
+        )
+        .await?;
+    }
+
+    let text_remote = if onnx_files.iter().any(|f| f == "onnx/text_model_fp16.onnx") {
+        "onnx/text_model_fp16.onnx"
+    } else {
+        "onnx/text_model.onnx"
+    };
+    let text_local_name = Path::new(text_remote)
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    download_hf_file(
+        client,
+        id_str,
+        repo,
+        text_remote,
+        &target_dir.join(&text_local_name),
+        on_progress,
+    )
+    .await?;
+
+    let text_data_remote = format!("{text_remote}_data");
+    if onnx_files.iter().any(|f| f == &text_data_remote) {
+        download_hf_file(
+            client,
+            id_str,
+            repo,
+            &text_data_remote,
+            &target_dir.join(format!("{text_local_name}_data")),
+            on_progress,
+        )
+        .await?;
+    }
+
+    download_hf_file(
+        client,
+        id_str,
+        repo,
+        "tokenizer.json",
+        &target_dir.join("tokenizer.json"),
+        on_progress,
+    )
+    .await?;
+
+    let _ = download_hf_file(
+        client,
+        id_str,
+        repo,
+        "preprocessor_config.json",
+        &target_dir.join("preprocessor_config.json"),
+        on_progress,
+    )
+    .await;
+
+    Ok(())
+}
+
 pub async fn download_model_bundle<F>(
     model: ModelId,
     models_root: &Path,
@@ -264,7 +518,9 @@ where
     match model {
         ModelId::CaformerB36 => {
             let repo = "TimeOfAnarchy/caformer-b36-dbv4-full-onnx-amp-fp16";
-            let root_files = list_hf_repo_files(&client, repo, None).await.unwrap_or_default();
+            let root_files = list_hf_repo_files(&client, repo, None)
+                .await
+                .unwrap_or_default();
 
             download_hf_file(
                 &client,
@@ -311,103 +567,7 @@ where
             }
         }
 
-        ModelId::Siglip2Base => {
-            let repo = "onnx-community/siglip2-base-patch16-384-ONNX";
-            let onnx_files = list_hf_repo_files(&client, repo, Some("onnx")).await?;
-
-            // Prefer fp16 weights if present for fast GPU DirectML execution & half download size, fallback to fp32
-            let vision_remote = if onnx_files.iter().any(|f| f == "onnx/vision_model_fp16.onnx") {
-                "onnx/vision_model_fp16.onnx"
-            } else {
-                "onnx/vision_model.onnx"
-            };
-            let vision_local_name = Path::new(vision_remote)
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .to_string();
-
-            download_hf_file(
-                &client,
-                id_str,
-                repo,
-                vision_remote,
-                &target_dir.join(&vision_local_name),
-                &mut on_progress,
-            )
-            .await?;
-
-            // Check companion .onnx_data external weights file
-            let vision_data_remote = format!("{vision_remote}_data");
-            if onnx_files.iter().any(|f| f == &vision_data_remote) {
-                download_hf_file(
-                    &client,
-                    id_str,
-                    repo,
-                    &vision_data_remote,
-                    &target_dir.join(format!("{vision_local_name}_data")),
-                    &mut on_progress,
-                )
-                .await?;
-            }
-
-            let text_remote = if onnx_files.iter().any(|f| f == "onnx/text_model_fp16.onnx") {
-                "onnx/text_model_fp16.onnx"
-            } else {
-                "onnx/text_model.onnx"
-            };
-            let text_local_name = Path::new(text_remote)
-                .file_name()
-                .unwrap()
-                .to_string_lossy()
-                .to_string();
-
-            download_hf_file(
-                &client,
-                id_str,
-                repo,
-                text_remote,
-                &target_dir.join(&text_local_name),
-                &mut on_progress,
-            )
-            .await?;
-
-            let text_data_remote = format!("{text_remote}_data");
-            if onnx_files.iter().any(|f| f == &text_data_remote) {
-                download_hf_file(
-                    &client,
-                    id_str,
-                    repo,
-                    &text_data_remote,
-                    &target_dir.join(format!("{text_local_name}_data")),
-                    &mut on_progress,
-                )
-                .await?;
-            }
-
-            download_hf_file(
-                &client,
-                id_str,
-                repo,
-                "tokenizer.json",
-                &target_dir.join("tokenizer.json"),
-                &mut on_progress,
-            )
-            .await?;
-
-            let _ = download_hf_file(
-                &client,
-                id_str,
-                repo,
-                "preprocessor_config.json",
-                &target_dir.join("preprocessor_config.json"),
-                &mut on_progress,
-            )
-            .await;
-        }
-
         ModelId::PpOcrV6s => {
-            // Try official PaddlePaddle PP-OCRv6_small ONNX repositories first (inference.onnx + inference.yml)
             let det_repo_v6 = "PaddlePaddle/PP-OCRv6_small_det_onnx";
             let rec_repo_v6 = "PaddlePaddle/PP-OCRv6_small_rec_onnx";
 
@@ -417,7 +577,10 @@ where
                 .unwrap_or(false)
                 && list_hf_repo_files(&client, rec_repo_v6, None)
                     .await
-                    .map(|files| files.iter().any(|f| f == "inference.onnx") && files.iter().any(|f| f == "inference.yml"))
+                    .map(|files| {
+                        files.iter().any(|f| f == "inference.onnx")
+                            && files.iter().any(|f| f == "inference.yml")
+                    })
                     .unwrap_or(false);
 
             if v6_available {
@@ -459,7 +622,6 @@ where
                 )
                 .await?;
             } else {
-                // Verified fallback: monkt/paddleocr-onnx PP-OCRv5 + Latin dictionary (32 languages incl. German äöüß)
                 let fallback_repo = "monkt/paddleocr-onnx";
                 download_hf_file(
                     &client,
@@ -490,6 +652,15 @@ where
                 .await?;
             }
         }
+
+        sem if sem.is_semantic() => {
+            let repo = sem
+                .siglip_hf_repo()
+                .ok_or_else(|| anyhow!("Missing HF repository for {id_str}"))?;
+            download_siglip2_repo(&client, id_str, repo, &target_dir, &mut on_progress).await?;
+        }
+
+        _ => return Err(anyhow!("Unsupported model bundle: {id_str}")),
     }
 
     on_progress(DownloadProgressEvent {
@@ -502,4 +673,27 @@ where
     });
 
     Ok(target_dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_siglip2_presets_and_external_data_check() {
+        let presets = ModelId::semantic_presets();
+        assert_eq!(presets.len(), 5);
+        assert_eq!(presets[0], ModelId::Siglip2Giant);
+        assert_eq!(presets[1].siglip_image_size(), Some(512));
+        assert_eq!(presets[4], ModelId::Siglip2Base);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let giant_dir = tmp.path().join("siglip2_giant");
+        std::fs::create_dir_all(&giant_dir).unwrap();
+        // Write small header (< 16 MB) without _data -> must NOT count as installed
+        std::fs::write(giant_dir.join("vision_model_fp16.onnx"), vec![0u8; 1024]).unwrap();
+        std::fs::write(giant_dir.join("text_model_fp16.onnx"), vec![0u8; 1024]).unwrap();
+        std::fs::write(giant_dir.join("tokenizer.json"), b"{}").unwrap();
+        assert!(!ModelId::Siglip2Giant.is_installed(tmp.path()));
+    }
 }

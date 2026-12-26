@@ -1,6 +1,7 @@
+use crate::ai::concepts::{builtin_concepts_count, parse_custom_concepts};
 use crate::db::{
     apply_tag_rules_to_db, load_tag_rules, load_tag_thresholds, reclassify_auto_tags,
-    save_tag_rules, save_tag_thresholds, TagRules, TagRulesApplyStats, TagThresholds,
+    save_tag_rules, save_tag_thresholds, set_setting, TagRules, TagRulesApplyStats, TagThresholds,
 };
 use crate::state::SharedState;
 use serde::Serialize;
@@ -64,6 +65,56 @@ pub fn set_tag_rules(
     Ok(TagRulesSaveResponse {
         rules: saved,
         stats,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomConceptsDto {
+    pub text: String,
+    pub file_path: String,
+    pub builtin_count: usize,
+    pub custom_count: usize,
+}
+
+#[tauri::command]
+pub fn get_custom_concepts(state: State<'_, Arc<SharedState>>) -> Result<CustomConceptsDto, String> {
+    let text = if state.custom_tags_path.is_file() {
+        std::fs::read_to_string(&state.custom_tags_path)
+            .unwrap_or_else(|_| state.ai.lock().custom_concepts_text().to_string())
+    } else {
+        state.ai.lock().custom_concepts_text().to_string()
+    };
+    let custom_count = parse_custom_concepts(&text).len();
+    Ok(CustomConceptsDto {
+        text,
+        file_path: state.custom_tags_path.to_string_lossy().to_string(),
+        builtin_count: builtin_concepts_count(),
+        custom_count,
+    })
+}
+
+#[tauri::command]
+pub fn set_custom_concepts(
+    state: State<'_, Arc<SharedState>>,
+    text: String,
+) -> Result<CustomConceptsDto, String> {
+    std::fs::write(&state.custom_tags_path, &text).map_err(|e| e.to_string())?;
+    {
+        let conn = state.db.lock();
+        set_setting(&conn, "custom_concepts_text", &text).map_err(|e| e.to_string())?;
+    }
+    {
+        let mut ai = state.ai.lock();
+        ai.set_custom_concepts(text.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    let custom_count = parse_custom_concepts(&text).len();
+    Ok(CustomConceptsDto {
+        text,
+        file_path: state.custom_tags_path.to_string_lossy().to_string(),
+        builtin_count: builtin_concepts_count(),
+        custom_count,
     })
 }
 

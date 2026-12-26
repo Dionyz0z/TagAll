@@ -1230,11 +1230,15 @@ pub fn search_images(
     Ok(candidates)
 }
 
-pub fn count_missing_embeddings(conn: &Connection, params_in: &SearchParams) -> Result<i64> {
+pub fn count_missing_embeddings(
+    conn: &Connection,
+    params_in: &SearchParams,
+    active_model_id: &str,
+) -> Result<i64> {
     let mut filter_where = String::from(
-        " WHERE NOT EXISTS (SELECT 1 FROM image_embeddings ie WHERE ie.image_id = images.id)",
+        " WHERE NOT EXISTS (SELECT 1 FROM image_embeddings ie WHERE ie.image_id = images.id AND ie.model_id = ?)",
     );
-    let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+    let mut sql_params: Vec<rusqlite::types::Value> = vec![active_model_id.to_string().into()];
 
     if let Some(fid) = params_in.folder_id {
         filter_where.push_str(" AND folder_id = ?");
@@ -1651,6 +1655,63 @@ mod tests {
         assert_eq!(top.len(), 1);
         assert_eq!(top[0].name, "screenshot");
         assert_eq!(top[0].count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn test_multi_model_embeddings_isolation() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (path) VALUES ('C:\\Test')", [])?;
+        let fid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (1, ?1, 'C:\\Test\\1.png', '1.png', '1.png', 'h1')",
+            params![fid],
+        )?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (2, ?1, 'C:\\Test\\2.png', '2.png', '2.png', 'h2')",
+            params![fid],
+        )?;
+
+        let b_768 = crate::db::vector_index::encode_f32_blob(&vec![0.5f32; 768]);
+        let b_1152 = crate::db::vector_index::encode_f32_blob(&vec![0.5f32; 1152]);
+
+        // Image 1 & 2 indexed with siglip2_base, only Image 1 indexed with siglip2_so400m
+        conn.execute(
+            "INSERT INTO image_embeddings (image_id, model_id, dim, vector) VALUES (1, 'siglip2_base', 768, ?1)",
+            params![b_768],
+        )?;
+        conn.execute(
+            "INSERT INTO image_embeddings (image_id, model_id, dim, vector) VALUES (2, 'siglip2_base', 768, ?1)",
+            params![b_768],
+        )?;
+        conn.execute(
+            "INSERT INTO image_embeddings (image_id, model_id, dim, vector) VALUES (1, 'siglip2_so400m', 1152, ?1)",
+            params![b_1152],
+        )?;
+
+        let mut idx = VectorIndex::new();
+        assert_eq!(idx.load_from_conn(&conn, "siglip2_base")?, 2);
+        assert_eq!(idx.get_vector(1).unwrap().len(), 768);
+
+        assert_eq!(idx.load_from_conn(&conn, "siglip2_so400m")?, 1);
+        assert_eq!(idx.get_vector(1).unwrap().len(), 1152);
+        assert!(idx.get_vector(2).is_none());
+
+        assert_eq!(
+            count_missing_embeddings(&conn, &SearchParams::default(), "siglip2_base")?,
+            0
+        );
+        assert_eq!(
+            count_missing_embeddings(&conn, &SearchParams::default(), "siglip2_so400m")?,
+            1
+        );
+        assert_eq!(
+            count_missing_embeddings(&conn, &SearchParams::default(), "siglip2_giant")?,
+            2
+        );
         Ok(())
     }
 }

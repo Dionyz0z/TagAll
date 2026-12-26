@@ -50,10 +50,10 @@ pub async fn query_images(
                 semantic_active = true;
             }
             Ok(None) => {
-                semantic_error = Some(
-                    "SigLIP 2 Base model is not installed. Configure it in Settings → AI Models."
-                        .to_string(),
-                );
+                let sem_name = state.active_semantic_model().display_name();
+                semantic_error = Some(format!(
+                    "{sem_name} is not downloaded yet. Configure or download it in Settings → AI Models."
+                ));
             }
             Err(err) => {
                 semantic_error = Some(format!("Semantic search failed: {err}"));
@@ -67,8 +67,9 @@ pub async fn query_images(
     for img in &mut images {
         img.thumbnail_path = resolve_thumbnail_path(&img.thumbnail_path, &state.thumb_dir);
     }
+    let active_mid = state.active_semantic_model().as_str().to_string();
     let missing_embeddings = if params.semantic {
-        count_missing_embeddings(&conn, &params).unwrap_or(0)
+        count_missing_embeddings(&conn, &params, &active_mid).unwrap_or(0)
     } else {
         0
     };
@@ -147,44 +148,50 @@ pub async fn find_similar_images(
 
         if let Some(fpath) = file_path_opt {
             let state_clone = Arc::clone(&state);
-            let computed = tokio::task::spawn_blocking(move || -> Result<Option<Vec<f32>>, String> {
-                let img = crate::indexer::media::decode_image_forgiving(std::path::Path::new(&fpath))
-                    .map_err(|e| format!("Failed to decode image: {e}"))?;
-                let mut ai = state_clone.ai.lock();
-                let Some(siglip) = ai.ensure_siglip2().map_err(|e| e.to_string())? else {
-                    return Ok(None);
-                };
-                let emb = siglip.encode_image(&img).map_err(|e| e.to_string())?;
-                Ok(Some(emb))
-            })
+            let computed = tokio::task::spawn_blocking(
+                move || -> Result<Option<(String, Vec<f32>)>, String> {
+                    let img =
+                        crate::indexer::media::decode_image_forgiving(std::path::Path::new(&fpath))
+                            .map_err(|e| format!("Failed to decode image: {e}"))?;
+                    let mut ai = state_clone.ai.lock();
+                    let active_mid = ai.semantic_model().as_str().to_string();
+                    let Some(siglip) = ai.ensure_siglip2().map_err(|e| e.to_string())? else {
+                        return Ok(None);
+                    };
+                    let emb = siglip.encode_image(&img).map_err(|e| e.to_string())?;
+                    Ok(Some((active_mid, emb)))
+                },
+            )
             .await
             .map_err(|e| e.to_string())??;
 
-            if let Some(emb) = computed {
+            if let Some((run_mid, emb)) = computed {
                 let blob = encode_f32_blob(&emb);
                 {
                     let conn = state.db.lock();
                     let _ = conn.execute(
-                        "INSERT INTO image_embeddings (image_id, dim, vector)
-                         VALUES (?1, ?2, ?3)
-                         ON CONFLICT(image_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
-                        params![image_id, emb.len() as i64, blob],
+                        "INSERT INTO image_embeddings (image_id, model_id, dim, vector)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(image_id, model_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
+                        params![image_id, run_mid, emb.len() as i64, blob],
                     );
                 }
-                state.vector_index.write().upsert(image_id, &emb);
+                if state.active_semantic_model().as_str() == run_mid {
+                    state.vector_index.write().upsert(image_id, &emb);
+                }
                 anchor_vec = Some(emb);
             }
         }
     }
 
     let Some(q_vec) = anchor_vec else {
+        let sem_name = state.active_semantic_model().display_name();
         return Ok(SearchResponse {
             images: Vec::new(),
             semantic_active: false,
-            semantic_error: Some(
-                "SigLIP 2 Base model is required for Find Similar. Configure it in Settings → AI Models."
-                    .to_string(),
-            ),
+            semantic_error: Some(format!(
+                "{sem_name} is required for Find Similar. Configure or download it in Settings → AI Models."
+            )),
             missing_embeddings: 0,
         });
     };
@@ -217,7 +224,9 @@ pub async fn find_similar_images(
     for img in &mut images {
         img.thumbnail_path = resolve_thumbnail_path(&img.thumbnail_path, &state.thumb_dir);
     }
-    let missing_embeddings = count_missing_embeddings(&conn, &search_params).unwrap_or(0);
+    let active_mid = state.active_semantic_model().as_str().to_string();
+    let missing_embeddings =
+        count_missing_embeddings(&conn, &search_params, &active_mid).unwrap_or(0);
 
     Ok(SearchResponse {
         images,

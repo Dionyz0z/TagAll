@@ -291,14 +291,18 @@ pub fn run() {
             commands::settings::set_tag_thresholds,
             commands::settings::get_tag_rules,
             commands::settings::set_tag_rules,
+            commands::settings::get_custom_concepts,
+            commands::settings::set_custom_concepts,
             commands::settings::clear_library_database,
             commands::renamer::preview_batch_rename,
             commands::renamer::apply_batch_rename,
             commands::renamer::undo_batch_rename,
             commands::renamer::undo_single_image_rename,
             commands::models::get_models_overview,
+            commands::models::set_active_semantic_model,
             commands::models::set_custom_models_dir,
             commands::models::download_ai_model,
+            commands::models::reindex_semantic_embeddings,
             commands::models::unload_vram_models,
         ])
         .run(tauri::generate_context!())

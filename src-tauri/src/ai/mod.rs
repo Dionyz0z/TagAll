@@ -1,4 +1,5 @@
 pub mod caformer;
+pub mod concepts;
 pub mod model_manager;
 pub mod pp_ocr;
 pub mod siglip2;
@@ -8,7 +9,7 @@ use crate::ai::{
     caformer::{CaformerPrediction, CaformerTagger},
     model_manager::ModelId,
     pp_ocr::{OcrLineResult, PpOcrEngine},
-    siglip2::Siglip2Engine,
+    siglip2::{Siglip2Engine, ZeroShotPrediction},
 };
 use anyhow::{Context, Result};
 use image::DynamicImage;
@@ -27,7 +28,8 @@ use std::time::Instant;
 pub struct ImageAiAnalysis {
     pub rating: String,
     pub caformer_tags: Vec<CaformerPrediction>,
-    pub siglip_tags: Vec<(String, f32)>,
+    pub siglip_tags: Vec<ZeroShotPrediction>,
+    pub semantic_model_id: Option<String>,
     pub embedding: Option<Vec<f32>>,
     pub ocr_lines: Vec<OcrLineResult>,
     pub active_provider: String,
@@ -78,18 +80,17 @@ pub fn build_ort_session(model_path: &Path, prefer_gpu: bool) -> Result<(Session
         }
     }
 
-    let cpu_session = try_build_cpu_session(env, model_path).with_context(|| {
-        format!(
-            "Failed to load ONNX model: {}",
-            model_path.display()
-        )
-    })?;
+    let cpu_session = try_build_cpu_session(env, model_path)
+        .with_context(|| format!("Failed to load ONNX model: {}", model_path.display()))?;
 
     Ok((cpu_session, "CPU".to_string()))
 }
 
 pub struct AiRuntime {
     models_root: PathBuf,
+    concept_cache_dir: PathBuf,
+    semantic_model: ModelId,
+    custom_concepts_text: String,
     prefer_gpu: bool,
     caformer: Option<CaformerTagger>,
     siglip2: Option<Siglip2Engine>,
@@ -99,9 +100,23 @@ pub struct AiRuntime {
 }
 
 impl AiRuntime {
-    pub fn new(models_root: PathBuf, prefer_gpu: bool) -> Self {
+    pub fn new(
+        models_root: PathBuf,
+        concept_cache_dir: PathBuf,
+        semantic_model: ModelId,
+        custom_concepts_text: String,
+        prefer_gpu: bool,
+    ) -> Self {
+        let sem = if semantic_model.is_semantic() {
+            semantic_model
+        } else {
+            ModelId::Siglip2Base
+        };
         Self {
             models_root,
+            concept_cache_dir,
+            semantic_model: sem,
+            custom_concepts_text,
             prefer_gpu,
             caformer: None,
             siglip2: None,
@@ -122,6 +137,34 @@ impl AiRuntime {
 
     pub fn models_root(&self) -> &Path {
         &self.models_root
+    }
+
+    pub fn semantic_model(&self) -> ModelId {
+        self.semantic_model
+    }
+
+    pub fn set_semantic_model(&mut self, model: ModelId) {
+        if !model.is_semantic() {
+            return;
+        }
+        if self.semantic_model != model {
+            self.siglip2 = None;
+            self.semantic_model = model;
+        }
+    }
+
+    pub fn custom_concepts_text(&self) -> &str {
+        &self.custom_concepts_text
+    }
+
+    pub fn set_custom_concepts(&mut self, text: String) -> Result<()> {
+        self.custom_concepts_text = text;
+        let cache_dir = self.concept_cache_dir.clone();
+        let txt = self.custom_concepts_text.clone();
+        if let Some(ref mut engine) = self.siglip2 {
+            engine.rebuild_concepts(&cache_dir, &txt)?;
+        }
+        Ok(())
     }
 
     pub fn active_provider(&self) -> &str {
@@ -159,12 +202,24 @@ impl AiRuntime {
     }
 
     pub fn ensure_siglip2(&mut self) -> Result<Option<&mut Siglip2Engine>> {
-        let dir = self.models_root.join(ModelId::Siglip2Base.folder_name());
-        if !ModelId::Siglip2Base.is_installed(&self.models_root) {
+        let target = self.semantic_model;
+        if !target.is_installed(&self.models_root) {
             return Ok(None);
         }
-        if self.siglip2.is_none() {
-            let (engine, prov) = Siglip2Engine::load(&dir, self.prefer_gpu)?;
+        let needs_load = self
+            .siglip2
+            .as_ref()
+            .map(|e| e.model_id() != target)
+            .unwrap_or(true);
+        if needs_load {
+            let dir = self.models_root.join(target.folder_name());
+            let (engine, prov) = Siglip2Engine::load(
+                target,
+                &dir,
+                &self.concept_cache_dir,
+                &self.custom_concepts_text,
+                self.prefer_gpu,
+            )?;
             self.active_provider = prov;
             self.siglip2 = Some(engine);
         }
@@ -194,11 +249,27 @@ impl AiRuntime {
         Ok(Some(vec))
     }
 
+    /// Runs ONLY the currently selected SigLIP 2 preset (skipping CAFormer and PP-OCR)
+    /// for fast 1-click semantic & meme/custom tag re-indexing when switching presets or custom_tags.txt.
+    pub fn analyze_semantic_only(
+        &mut self,
+        img: &DynamicImage,
+    ) -> Result<Option<(ModelId, Vec<f32>, Vec<ZeroShotPrediction>)>> {
+        self.last_used = Instant::now();
+        let model = self.semantic_model;
+        let Some(siglip) = self.ensure_siglip2()? else {
+            return Ok(None);
+        };
+        let (emb, zs_tags) = siglip.analyze_image(img)?;
+        Ok(Some((model, emb, zs_tags)))
+    }
+
     pub fn analyze_image(&mut self, img: &DynamicImage) -> Result<ImageAiAnalysis> {
         self.last_used = Instant::now();
         let mut rating = "general".to_string();
         let mut caformer_tags = Vec::new();
         let mut siglip_tags = Vec::new();
+        let mut semantic_model_id = None;
         let mut embedding = None;
         let mut ocr_lines = Vec::new();
 
@@ -208,10 +279,12 @@ impl AiRuntime {
             caformer_tags = out.tags;
         }
 
+        let active_sem = self.semantic_model;
         if let Some(siglip) = self.ensure_siglip2()? {
             let (emb, zs_tags) = siglip.analyze_image(img)?;
             embedding = Some(emb);
             siglip_tags = zs_tags;
+            semantic_model_id = Some(active_sem.as_str().to_string());
         }
 
         if let Some(ocr) = self.ensure_pp_ocr()? {
@@ -222,6 +295,7 @@ impl AiRuntime {
             rating,
             caformer_tags,
             siglip_tags,
+            semantic_model_id,
             embedding,
             ocr_lines,
             active_provider: self.active_provider.clone(),

@@ -83,10 +83,14 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         CREATE INDEX IF NOT EXISTS idx_ocr_blocks_image ON ocr_blocks(image_id);
 
         CREATE TABLE IF NOT EXISTS image_embeddings (
-            image_id INTEGER PRIMARY KEY REFERENCES images(id) ON DELETE CASCADE,
+            image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+            model_id TEXT NOT NULL DEFAULT 'siglip2_base',
             dim INTEGER NOT NULL,
-            vector BLOB NOT NULL
+            vector BLOB NOT NULL,
+            PRIMARY KEY (image_id, model_id)
         );
+
+        CREATE INDEX IF NOT EXISTS idx_image_embeddings_model ON image_embeddings(model_id);
 
         CREATE TABLE IF NOT EXISTS rename_history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -192,6 +196,34 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         conn.execute(
             "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('smart_views_en_v1', '1')",
             [],
+        )?;
+    }
+
+    // One-time migration: upgrade single-model image_embeddings(image_id PK) to multi-model (image_id, model_id) PK
+    let has_model_col: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(image_embeddings)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .flatten()
+            .collect();
+        cols.iter().any(|c| c == "model_id")
+    };
+    if !has_model_col {
+        conn.execute_batch(
+            r#"
+            ALTER TABLE image_embeddings RENAME TO image_embeddings_legacy;
+            CREATE TABLE image_embeddings (
+                image_id INTEGER NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+                model_id TEXT NOT NULL DEFAULT 'siglip2_base',
+                dim INTEGER NOT NULL,
+                vector BLOB NOT NULL,
+                PRIMARY KEY (image_id, model_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_image_embeddings_model ON image_embeddings(model_id);
+            INSERT INTO image_embeddings (image_id, model_id, dim, vector)
+            SELECT image_id, 'siglip2_base', dim, vector FROM image_embeddings_legacy;
+            DROP TABLE image_embeddings_legacy;
+            "#,
         )?;
     }
 

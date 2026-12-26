@@ -1,59 +1,48 @@
-use crate::ai::build_ort_session;
+use crate::ai::{
+    build_ort_session,
+    concepts::{
+        build_all_concept_specs, save_cached_concepts, try_load_cached_concepts, CompiledConcept,
+    },
+    model_manager::ModelId,
+};
 use crate::db::{vector_index::l2_normalize, TAG_STORE_FLOOR};
 use anyhow::{anyhow, Result};
 use half::f16;
 use image::{imageops::FilterType, DynamicImage};
 use ndarray::{Array2, Array4};
 use ort::{session::Session, value::Tensor};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tokenizers::Tokenizer;
 
-pub const SIGLIP2_IMAGE_SIZE: u32 = 384;
+pub const SIGLIP2_DEFAULT_IMAGE_SIZE: u32 = 384;
 pub const SIGLIP2_MAX_TOKENS: usize = 64;
 
-const ZERO_SHOT_GENERAL_CONCEPTS: &[(&str, &str)] = &[
-    ("meme", "internet meme with funny caption"),
-    ("reaction_image", "funny reaction face meme"),
-    ("screenshot", "computer or phone screen capture"),
-    ("chat_log", "messaging chat conversation screenshot"),
-    ("comic", "comic strip panels with dialogue"),
-    ("manga", "black and white manga page"),
-    ("infographic", "diagram chart or infographic"),
-    ("photograph", "real world camera photograph"),
-    ("3d_render", "3d cgi rendered image"),
-    ("pixel_art", "retro pixel art sprite illustration"),
-    ("sketch", "hand drawn pencil or line sketch"),
-    ("landscape", "scenic outdoor nature landscape"),
-    ("cityscape", "urban street buildings architecture"),
-    ("indoors", "indoor room interior scene"),
-    ("food", "delicious meal food or drink"),
-    ("cat", "cat or kitten animal"),
-    ("dog", "dog or puppy animal"),
-    ("vehicle", "car motorcycle train or aircraft"),
-    ("sci_fi", "futuristic science fiction technology"),
-    ("dark_fantasy", "dark gothic fantasy artwork"),
-    ("wallpaper", "wide desktop background wallpaper"),
-];
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ZeroShotPrediction {
+    pub name: String,
+    pub category: String,
+    pub confidence: f32,
+}
 
 pub struct Siglip2Engine {
+    model_id: ModelId,
+    image_size: u32,
     vision_session: Session,
     text_session: Session,
     tokenizer: Tokenizer,
     pad_token_id: i64,
     eos_token_id: Option<i64>,
     text_expects_mask: bool,
-    concept_bank: Vec<(String, Vec<f32>)>,
+    concept_bank: Vec<CompiledConcept>,
 }
 
-pub fn preprocess_siglip2_image(img: &DynamicImage) -> Array4<f32> {
+pub fn preprocess_siglip2_image(img: &DynamicImage, image_size: u32) -> Array4<f32> {
     let rgb = img
-        .resize_exact(
-            SIGLIP2_IMAGE_SIZE,
-            SIGLIP2_IMAGE_SIZE,
-            FilterType::Triangle,
-        )
+        .resize_exact(image_size, image_size, FilterType::Triangle)
         .to_rgb8();
-    let sz = SIGLIP2_IMAGE_SIZE as usize;
+    let sz = image_size as usize;
     let mut arr = Array4::<f32>::zeros((1, 3, sz, sz));
     for y in 0..sz {
         for x in 0..sz {
@@ -91,7 +80,6 @@ pub fn prepare_siglip2_tokens(
         ids.truncate(SIGLIP2_MAX_TOKENS);
     }
 
-    let valid_len = ids.len();
     let mut id_arr = Array2::<i64>::from_elem((1, SIGLIP2_MAX_TOKENS), pad_id);
     let mut mask_arr = Array2::<i64>::zeros((1, SIGLIP2_MAX_TOKENS));
 
@@ -99,7 +87,6 @@ pub fn prepare_siglip2_tokens(
         id_arr[[0, i]] = tok;
         mask_arr[[0, i]] = 1;
     }
-    let _ = valid_len;
 
     Ok((id_arr, mask_arr))
 }
@@ -185,7 +172,13 @@ fn extract_pooled_l2_embedding(outputs: &ort::session::SessionOutputs<'_>) -> Re
 }
 
 impl Siglip2Engine {
-    pub fn load(model_dir: &Path, prefer_gpu: bool) -> Result<(Self, String)> {
+    pub fn load(
+        model_id: ModelId,
+        model_dir: &Path,
+        concept_cache_dir: &Path,
+        custom_concepts_text: &str,
+        prefer_gpu: bool,
+    ) -> Result<(Self, String)> {
         let vision_path = if model_dir.join("vision_model_fp16.onnx").is_file() {
             model_dir.join("vision_model_fp16.onnx")
         } else {
@@ -216,8 +209,13 @@ impl Siglip2Engine {
         let (vision_session, provider) = build_ort_session(&vision_path, prefer_gpu)?;
         let (text_session, _) = build_ort_session(&text_path, prefer_gpu)?;
         let text_expects_mask = text_session.inputs().len() >= 2;
+        let image_size = model_id
+            .siglip_image_size()
+            .unwrap_or(SIGLIP2_DEFAULT_IMAGE_SIZE);
 
         let mut engine = Self {
+            model_id,
+            image_size,
             vision_session,
             text_session,
             tokenizer,
@@ -227,19 +225,43 @@ impl Siglip2Engine {
             concept_bank: Vec::new(),
         };
 
-        engine.precompute_concept_bank()?;
+        engine.rebuild_concepts(concept_cache_dir, custom_concepts_text)?;
         Ok((engine, provider))
     }
 
-    fn precompute_concept_bank(&mut self) -> Result<()> {
-        let mut bank = Vec::with_capacity(ZERO_SHOT_GENERAL_CONCEPTS.len());
-        for &(tag, desc) in ZERO_SHOT_GENERAL_CONCEPTS {
-            let prompt = format!("this is a photo of {desc}.");
-            let emb = self.encode_text(&prompt)?;
-            bank.push((tag.to_string(), emb));
+    pub fn model_id(&self) -> ModelId {
+        self.model_id
+    }
+
+    /// Loads precomputed text vectors for the built-in + custom concept bank from disk in < 1 ms,
+    /// or encodes and atomically caches them on disk when the model or custom_tags.txt changes.
+    pub fn rebuild_concepts(
+        &mut self,
+        concept_cache_dir: &Path,
+        custom_concepts_text: &str,
+    ) -> Result<usize> {
+        let specs = build_all_concept_specs(custom_concepts_text);
+        let mid = self.model_id.as_str();
+
+        if let Some(cached) = try_load_cached_concepts(concept_cache_dir, mid, &specs) {
+            self.concept_bank = cached;
+            return Ok(self.concept_bank.len());
         }
-        self.concept_bank = bank;
-        Ok(())
+
+        let mut compiled = Vec::with_capacity(specs.len());
+        for spec in &specs {
+            let emb = self.encode_text(&spec.prompt)?;
+            compiled.push(CompiledConcept {
+                tag: spec.tag.clone(),
+                category: spec.category.clone(),
+                is_custom: spec.is_custom,
+                embedding: emb,
+            });
+        }
+
+        let _ = save_cached_concepts(concept_cache_dir, mid, &specs, &compiled);
+        self.concept_bank = compiled;
+        Ok(self.concept_bank.len())
     }
 
     pub fn encode_text(&mut self, query: &str) -> Result<Vec<f32>> {
@@ -263,37 +285,67 @@ impl Siglip2Engine {
     }
 
     pub fn encode_image(&mut self, img: &DynamicImage) -> Result<Vec<f32>> {
-        let pixels = preprocess_siglip2_image(img);
+        let pixels = preprocess_siglip2_image(img, self.image_size);
         let pix_tensor = Tensor::from_array(pixels)?;
         let outputs = self.vision_session.run(ort::inputs![pix_tensor])?;
         extract_pooled_l2_embedding(&outputs)
     }
 
-    pub fn analyze_image(&mut self, img: &DynamicImage) -> Result<(Vec<f32>, Vec<(String, f32)>)> {
+    pub fn analyze_image(
+        &mut self,
+        img: &DynamicImage,
+    ) -> Result<(Vec<f32>, Vec<ZeroShotPrediction>)> {
         let img_emb = self.encode_image(img)?;
-        let mut scored: Vec<(String, f32)> = self
-            .concept_bank
-            .iter()
-            .filter_map(|(tag, txt_emb)| {
-                if txt_emb.len() != img_emb.len() {
-                    return None;
-                }
-                let cos: f32 = img_emb.iter().zip(txt_emb.iter()).map(|(a, b)| a * b).sum();
-                if !cos.is_finite() {
-                    return None;
-                }
-                // Map typical SigLIP2 cosine range (~0.08 .. 0.28) to calibrated confidence [0..1]
-                let calibrated = (1.0 / (1.0 + (-((cos - 0.12) * 18.0)).exp())).clamp(0.0, 0.99);
-                if calibrated >= TAG_STORE_FLOOR {
-                    Some((tag.clone(), calibrated))
+
+        let mut raw_hits: Vec<(&CompiledConcept, f32, f32)> = Vec::new();
+        let mut best_cos = f32::NEG_INFINITY;
+
+        for item in &self.concept_bank {
+            if item.embedding.len() != img_emb.len() {
+                continue;
+            }
+            let cos: f32 = img_emb
+                .iter()
+                .zip(item.embedding.iter())
+                .map(|(a, b)| a * b)
+                .sum();
+            if !cos.is_finite() {
+                continue;
+            }
+            if cos > best_cos {
+                best_cos = cos;
+            }
+            // Calibrate SigLIP 2 cosine similarity (~0.10..0.24) into [0..0.99] confidence
+            let calibrated = (1.0 / (1.0 + (-((cos - 0.135) * 24.0)).exp())).clamp(0.0, 0.99);
+            let min_floor = if item.is_custom {
+                TAG_STORE_FLOOR
+            } else {
+                0.28
+            };
+            if calibrated >= min_floor {
+                raw_hits.push((item, cos, calibrated));
+            }
+        }
+
+        // Prune weak tail concepts relative to the strongest visual match so pure anime portraits stay clean
+        let mut scored: Vec<ZeroShotPrediction> = raw_hits
+            .into_iter()
+            .filter_map(|(item, cos, calibrated)| {
+                let max_drop = if item.is_custom { 0.085 } else { 0.065 };
+                if cos >= best_cos - max_drop {
+                    Some(ZeroShotPrediction {
+                        name: item.tag.clone(),
+                        category: item.category.clone(),
+                        confidence: calibrated,
+                    })
                 } else {
                     None
                 }
             })
             .collect();
 
-        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-        scored.truncate(8);
+        scored.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
+        scored.truncate(10);
 
         Ok((img_emb, scored))
     }
@@ -305,11 +357,13 @@ mod tests {
     use image::RgbaImage;
 
     #[test]
-    fn test_siglip2_preprocess_384_and_range() {
+    fn test_siglip2_preprocess_384_and_512_range() {
         let img = DynamicImage::ImageRgba8(RgbaImage::new(500, 300));
-        let tensor = preprocess_siglip2_image(&img);
-        assert_eq!(tensor.shape(), &[1, 3, 384, 384]);
-        // Zero pixel -> (0 - 0.5)/0.5 = -1.0
-        assert!((tensor[[0, 0, 0, 0]] - (-1.0)).abs() < 1e-5);
+        let tensor_384 = preprocess_siglip2_image(&img, 384);
+        assert_eq!(tensor_384.shape(), &[1, 3, 384, 384]);
+        assert!((tensor_384[[0, 0, 0, 0]] - (-1.0)).abs() < 1e-5);
+
+        let tensor_512 = preprocess_siglip2_image(&img, 512);
+        assert_eq!(tensor_512.shape(), &[1, 3, 512, 512]);
     }
 }

@@ -201,18 +201,39 @@ export interface BatchRenameResult {
   items: RenamePreviewItem[];
 }
 
+export interface CustomConceptsDto {
+  text: string;
+  filePath: string;
+  builtinCount: number;
+  customCount: number;
+}
+
+export interface SemanticReindexProgress {
+  modelId: string;
+  processed: number;
+  total: number;
+}
+
 export interface ModelInfoDto {
   id: string;
+  role: "tagger" | "ocr" | "semantic" | string;
   name: string;
   description: string;
   approxSizeMb: number;
+  vramHint: string;
+  embeddingDim?: number | null;
+  imageSize?: number | null;
   installed: boolean;
+  indexedCount: number;
   localDir: string;
 }
 
 export interface ModelsOverviewDto {
   modelsRoot: string;
   activeProvider: string;
+  activeSemanticModel: string;
+  totalImages: number;
+  indexedForActiveModel: number;
   models: ModelInfoDto[];
 }
 

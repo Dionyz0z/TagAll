@@ -1,4 +1,4 @@
-use crate::ai::ImageAiAnalysis;
+use crate::ai::{siglip2::ZeroShotPrediction, ImageAiAnalysis};
 use crate::db::{
     classify_tag_status, ensure_tag, get_queue_stats, load_tag_rules, load_tag_thresholds,
     sync_image_fts, vector_index::encode_f32_blob, QueueStats, TagRules,
@@ -77,23 +77,28 @@ fn persist_analysis(
         }
     }
 
-    // Save SigLIP 2 zero-shot general/meme tags classified against configured live thresholds, aliases & blacklist
-    for (tag_name, score) in &analysis.siglip_tags {
+    // Save SigLIP 2 zero-shot meme / pop-culture / custom tags classified with Booru categories
+    for pred in &analysis.siglip_tags {
         let Some(mapped_name) =
-            TagRules::transform_prediction(tag_name, &alias_map, &blacklist_set)
+            TagRules::transform_prediction(&pred.name, &alias_map, &blacklist_set)
         else {
             continue;
         };
-        let tag_id = ensure_tag(conn, &mapped_name, "general")?;
+        let effective_cat = if pred.category.is_empty() {
+            "general"
+        } else {
+            pred.category.as_str()
+        };
+        let tag_id = ensure_tag(conn, &mapped_name, effective_cat)?;
         if !protected_tag_ids.contains(&tag_id) {
-            let status = classify_tag_status("general", *score, &thresholds);
+            let status = classify_tag_status(effective_cat, pred.confidence, &thresholds);
             conn.execute(
                 "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
                  VALUES (?1, ?2, ?3, 'siglip2', ?4)
                  ON CONFLICT(image_id, tag_id) DO UPDATE SET
                     status = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.status ELSE image_tags.status END,
                     confidence = MAX(image_tags.confidence, excluded.confidence)",
-                params![image_id, tag_id, status, *score as f64],
+                params![image_id, tag_id, status, pred.confidence as f64],
             )?;
         }
     }
@@ -125,14 +130,18 @@ fn persist_analysis(
         }
     }
 
-    // Save SigLIP 2 768-D L2-normalized embedding
+    // Save SigLIP 2 L2-normalized embedding keyed by active semantic model_id
     if let Some(ref emb) = analysis.embedding {
+        let model_id = analysis
+            .semantic_model_id
+            .as_deref()
+            .unwrap_or("siglip2_base");
         let blob = encode_f32_blob(emb);
         conn.execute(
-            "INSERT INTO image_embeddings (image_id, dim, vector)
-             VALUES (?1, ?2, ?3)
-             ON CONFLICT(image_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
-            params![image_id, emb.len() as i64, blob],
+            "INSERT INTO image_embeddings (image_id, model_id, dim, vector)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(image_id, model_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
+            params![image_id, model_id, emb.len() as i64, blob],
         )?;
     }
 
@@ -142,6 +151,73 @@ fn persist_analysis(
          SET rating = ?1, ocr_full_text = ?2, tag_status = 'done', tag_error = '', tagged_at = CURRENT_TIMESTAMP
          WHERE id = ?3",
         params![analysis.rating, full_ocr, image_id],
+    )?;
+
+    sync_image_fts(conn, image_id)?;
+    Ok(())
+}
+
+/// Fast semantic-only persistence used when re-indexing embeddings & zero-shot meme/custom tags
+/// without re-running CAFormer or PP-OCR.
+pub fn persist_semantic_only(
+    conn: &Connection,
+    image_id: i64,
+    model_id: &str,
+    embedding: &[f32],
+    siglip_tags: &[ZeroShotPrediction],
+) -> Result<()> {
+    let mut protected_tag_ids: HashSet<i64> = HashSet::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT tag_id FROM image_tags WHERE image_id = ?1 AND status IN ('confirmed', 'dismissed')",
+        )?;
+        let rows = stmt.query_map(params![image_id], |r| r.get::<_, i64>(0))?;
+        for r in rows.flatten() {
+            protected_tag_ids.insert(r);
+        }
+    }
+
+    conn.execute(
+        "DELETE FROM image_tags WHERE image_id = ?1 AND source = 'siglip2' AND status NOT IN ('confirmed', 'dismissed')",
+        params![image_id],
+    )?;
+
+    let thresholds = load_tag_thresholds(conn);
+    let tag_rules = load_tag_rules(conn);
+    let alias_map = tag_rules.parsed_aliases();
+    let blacklist_set = tag_rules.parsed_blacklist();
+
+    for pred in siglip_tags {
+        let Some(mapped_name) =
+            TagRules::transform_prediction(&pred.name, &alias_map, &blacklist_set)
+        else {
+            continue;
+        };
+        let effective_cat = if pred.category.is_empty() {
+            "general"
+        } else {
+            pred.category.as_str()
+        };
+        let tag_id = ensure_tag(conn, &mapped_name, effective_cat)?;
+        if !protected_tag_ids.contains(&tag_id) {
+            let status = classify_tag_status(effective_cat, pred.confidence, &thresholds);
+            conn.execute(
+                "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (?1, ?2, ?3, 'siglip2', ?4)
+                 ON CONFLICT(image_id, tag_id) DO UPDATE SET
+                    status = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.status ELSE image_tags.status END,
+                    confidence = MAX(image_tags.confidence, excluded.confidence)",
+                params![image_id, tag_id, status, pred.confidence as f64],
+            )?;
+        }
+    }
+
+    let blob = encode_f32_blob(embedding);
+    conn.execute(
+        "INSERT INTO image_embeddings (image_id, model_id, dim, vector)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(image_id, model_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
+        params![image_id, model_id, embedding.len() as i64, blob],
     )?;
 
     sync_image_fts(conn, image_id)?;
@@ -244,8 +320,12 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
 
             match infer_res {
                 Ok(Ok(analysis)) => {
-                    if let Some(ref emb) = analysis.embedding {
-                        state.vector_index.write().upsert(image_id, emb);
+                    if let (Some(emb), Some(sem_mid)) =
+                        (&analysis.embedding, &analysis.semantic_model_id)
+                    {
+                        if sem_mid == state.active_semantic_model().as_str() {
+                            state.vector_index.write().upsert(image_id, emb);
+                        }
                     }
                     {
                         let conn = state.db.lock();

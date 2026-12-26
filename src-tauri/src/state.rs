@@ -1,7 +1,7 @@
 use crate::ai::{model_manager::ModelId, AiRuntime};
 use crate::db::{
-    get_image_detail, get_setting, open_db, resolve_thumbnail_path, vector_index::VectorIndex,
-    ImageDetail,
+    get_image_detail, get_setting, open_db, resolve_thumbnail_path, set_setting,
+    vector_index::VectorIndex, ImageDetail,
 };
 use crate::indexer::watcher::FolderWatcher;
 use anyhow::Result;
@@ -11,6 +11,13 @@ use std::path::PathBuf;
 use std::sync::{atomic::AtomicBool, Arc};
 use tokio::sync::{mpsc::UnboundedSender, Notify};
 
+const DEFAULT_CUSTOM_TAGS_HEADER: &str = "\
+# TagAll Custom Zero-Shot Tags (SigLIP 2 — 0 MB extra VRAM)
+# Write one tag per line, or add a visual description with `=`:
+#   pitbull
+#   my_car = red Mazda MX-5 sports car
+";
+
 pub struct SharedState {
     pub db: Mutex<Connection>,
     pub vector_index: RwLock<VectorIndex>,
@@ -19,6 +26,8 @@ pub struct SharedState {
     pub worker_wake: Notify,
     pub worker_paused: AtomicBool,
     pub worker_busy: AtomicBool,
+    pub app_data_dir: PathBuf,
+    pub custom_tags_path: PathBuf,
     pub thumb_dir: PathBuf,
     pub default_models_dir: PathBuf,
 }
@@ -32,8 +41,12 @@ impl SharedState {
         let db_path = app_data_dir.join("tagall.db");
         let thumb_dir = app_data_dir.join("thumbnails");
         let default_models_dir = app_data_dir.join("models");
+        let concept_cache_dir = app_data_dir.join("concept_cache");
+        let custom_tags_path = app_data_dir.join("custom_tags.txt");
+
         std::fs::create_dir_all(&thumb_dir)?;
         std::fs::create_dir_all(&default_models_dir)?;
+        std::fs::create_dir_all(&concept_cache_dir)?;
 
         let conn = open_db(&db_path)?;
 
@@ -42,15 +55,33 @@ impl SharedState {
             .filter(|p| p.exists());
         let active_models_dir = custom_models_dir.unwrap_or_else(|| default_models_dir.clone());
 
+        let active_semantic_model = get_setting(&conn, "semantic_model_id")?
+            .and_then(|s| ModelId::from_id(&s).ok())
+            .filter(|m| m.is_semantic())
+            .unwrap_or(ModelId::Siglip2Base);
+
+        // Sync custom_tags.txt on disk <-> app_settings so users can edit either the file or Settings UI
+        let custom_concepts_text = if custom_tags_path.is_file() {
+            let disk_txt = std::fs::read_to_string(&custom_tags_path).unwrap_or_default();
+            let _ = set_setting(&conn, "custom_concepts_text", &disk_txt);
+            disk_txt
+        } else if let Some(db_txt) = get_setting(&conn, "custom_concepts_text")? {
+            let _ = std::fs::write(&custom_tags_path, &db_txt);
+            db_txt
+        } else {
+            let _ = std::fs::write(&custom_tags_path, DEFAULT_CUSTOM_TAGS_HEADER);
+            let _ = set_setting(&conn, "custom_concepts_text", DEFAULT_CUSTOM_TAGS_HEADER);
+            DEFAULT_CUSTOM_TAGS_HEADER.to_string()
+        };
+
         let mut vec_idx = VectorIndex::new();
-        let _ = vec_idx.load_from_conn(&conn);
+        let _ = vec_idx.load_from_conn(&conn, active_semantic_model.as_str());
 
         let watcher = FolderWatcher::new(watcher_tx)?;
 
         // Re-attach watcher to all enabled folders on startup
         {
-            let mut stmt =
-                conn.prepare("SELECT path FROM folders WHERE enabled = 1")?;
+            let mut stmt = conn.prepare("SELECT path FROM folders WHERE enabled = 1")?;
             let paths: Vec<String> = stmt
                 .query_map([], |r| r.get::<_, String>(0))?
                 .flatten()
@@ -60,7 +91,13 @@ impl SharedState {
             }
         }
 
-        let ai = AiRuntime::new(active_models_dir, true);
+        let ai = AiRuntime::new(
+            active_models_dir,
+            concept_cache_dir,
+            active_semantic_model,
+            custom_concepts_text,
+            true,
+        );
 
         Ok(Arc::new(Self {
             db: Mutex::new(conn),
@@ -70,6 +107,8 @@ impl SharedState {
             worker_wake: Notify::new(),
             worker_paused: AtomicBool::new(false),
             worker_busy: AtomicBool::new(false),
+            app_data_dir,
+            custom_tags_path,
             thumb_dir,
             default_models_dir,
         }))
@@ -79,9 +118,18 @@ impl SharedState {
         self.ai.lock().models_root().to_path_buf()
     }
 
+    pub fn active_semantic_model(&self) -> ModelId {
+        self.ai.lock().semantic_model()
+    }
+
     pub fn has_any_installed_model(&self) -> bool {
-        let root = self.current_models_dir();
-        ModelId::all().iter().any(|m| m.is_installed(&root))
+        let (root, sem) = {
+            let ai = self.ai.lock();
+            (ai.models_root().to_path_buf(), ai.semantic_model())
+        };
+        ModelId::CaformerB36.is_installed(&root)
+            || ModelId::PpOcrV6s.is_installed(&root)
+            || sem.is_installed(&root)
     }
 
     pub fn get_image_detail_resolved(

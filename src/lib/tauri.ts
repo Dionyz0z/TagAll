@@ -3,6 +3,7 @@ import type {
   AddFolderResponse,
   AppRuntimeInfo,
   BatchRenameResult,
+  CustomConceptsDto,
   FolderRecord,
   ImageDetail,
   ModelsOverviewDto,
@@ -164,6 +165,9 @@ export const api = {
   getTagRules: () => invoke<TagRules>("get_tag_rules"),
   setTagRules: (rules: TagRules) =>
     invoke<TagRulesSaveResponse>("set_tag_rules", { rules }),
+  getCustomConcepts: () => invoke<CustomConceptsDto>("get_custom_concepts"),
+  setCustomConcepts: (text: string) =>
+    invoke<CustomConceptsDto>("set_custom_concepts", { text }),
   clearLibraryDatabase: () => invoke<void>("clear_library_database"),
 
   // Renamer
@@ -178,9 +182,13 @@ export const api = {
 
   // AI Models
   getModelsOverview: () => invoke<ModelsOverviewDto>("get_models_overview"),
+  setActiveSemanticModel: (modelId: string) =>
+    invoke<ModelsOverviewDto>("set_active_semantic_model", { modelId }),
   setCustomModelsDir: (path: string) =>
     invoke<ModelsOverviewDto>("set_custom_models_dir", { path }),
   downloadAiModel: (modelId: string) =>
     invoke<ModelsOverviewDto>("download_ai_model", { modelId }),
+  reindexSemanticEmbeddings: (forceAll = false) =>
+    invoke<number>("reindex_semantic_embeddings", { forceAll }),
   unloadVramModels: () => invoke<void>("unload_vram_models"),
 };
