@@ -61,6 +61,18 @@ pub fn run() {
             let (watch_tx, mut watch_rx) = unbounded_channel::<PathBuf>();
             let shared_state = SharedState::initialize(app_data_dir, watch_tx)?;
 
+            // Clean up any historical images whose tag_error came from the old OCR box sort total-order panic
+            {
+                let conn = shared_state.db.lock();
+                let _ = conn.execute(
+                    "UPDATE images
+                     SET tag_status = CASE WHEN tagged_at IS NULL THEN 'untagged' ELSE 'done' END,
+                         tag_error = ''
+                     WHERE tag_status = 'error' AND tag_error LIKE '%total order%'",
+                    [],
+                );
+            }
+
             // Background listener for live file-system watcher events
             let state_for_watch = Arc::clone(&shared_state);
             let app_for_watch = app.handle().clone();

@@ -7,6 +7,38 @@ use ort::{session::Session, value::Tensor};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+pub fn sort_ocr_boxes_reading_order(boxes: &mut Vec<(u32, u32, u32, u32)>) {
+    if boxes.len() <= 1 {
+        return;
+    }
+    // Pass 1: strict total-order sort by top Y, then left X
+    boxes.sort_by(|a, b| {
+        a.1.cmp(&b.1)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    // Pass 2: sequential line clustering, then strict total-order X sort within each line
+    let mut lines: Vec<(u32, u32, Vec<(u32, u32, u32, u32)>)> = Vec::new();
+    for b in boxes.drain(..) {
+        if let Some((anchor_y, line_h, items)) = lines.last_mut() {
+            let line_tol = ((*line_h).min(b.3) / 2).max(8);
+            if b.1.abs_diff(*anchor_y) <= line_tol {
+                *line_h = (*line_h).min(b.3);
+                items.push(b);
+                continue;
+            }
+        }
+        lines.push((b.1, b.3, vec![b]));
+    }
+
+    for (_, _, mut items) in lines {
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        boxes.extend(items);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrLineResult {
@@ -277,15 +309,8 @@ impl PpOcrEngine {
             }
         }
 
-        // Sort reading order: top-to-bottom (with line tolerance), left-to-right
-        boxes.sort_by(|a, b| {
-            let line_tol = (a.3.min(b.3) / 2).max(8);
-            if a.1.abs_diff(b.1) <= line_tol {
-                a.0.cmp(&b.0)
-            } else {
-                a.1.cmp(&b.1)
-            }
-        });
+        // Sort reading order: top-to-bottom line clustering, then left-to-right (strict total order)
+        sort_ocr_boxes_reading_order(&mut boxes);
 
         let mut raw_candidates: Vec<(OcrLineResult, usize)> = Vec::new();
         for (bx, by, bw, bh) in boxes.into_iter().take(64) {
@@ -377,5 +402,16 @@ mod tests {
         let (txt, conf) = ctc_greedy_decode(&probs, steps.len(), num_classes, &dict);
         assert_eq!(txt, "Mäd");
         assert!(conf > 0.90);
+    }
+
+    #[test]
+    fn test_ocr_box_reading_order_never_panics_on_many_staggered_boxes() {
+        // 80 staggered boxes where |y_i - y_{i+1}| = 4 <= tol(10), which formed cycles
+        // and panicked Rust's driftsort under the old epsilon comparator
+        let mut boxes: Vec<(u32, u32, u32, u32)> = (0..80u32)
+            .map(|i| (((i * 73) % 400), i * 4, 50, 20))
+            .collect();
+        sort_ocr_boxes_reading_order(&mut boxes);
+        assert_eq!(boxes.len(), 80);
     }
 }

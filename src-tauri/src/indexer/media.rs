@@ -158,11 +158,7 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
         .collect();
 
     // Sort bins most frequent first so density peaks dominate seeding
-    bins.sort_by(|a, b| {
-        b.weight
-            .partial_cmp(&a.weight)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    bins.sort_by(|a, b| b.weight.total_cmp(&a.weight));
 
     let target_clusters = (k + 2).min(bins.len()).max(1);
     let mut centers_lab: Vec<[f32; 3]> = Vec::with_capacity(target_clusters);
@@ -236,7 +232,7 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
         }
 
         let total_w: f32 = member_bins.iter().map(|(_, b)| b.weight).sum();
-        member_bins.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        member_bins.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let core_target = total_w * 0.70;
         let mut acc_w = 0.0f32;
@@ -261,7 +257,7 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
     }
 
     // Sort clusters by actual pixel area descending
-    cluster_results.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    cluster_results.sort_by(|a, b| b.0.total_cmp(&a.0));
 
     let total_f = total_opaque as f32;
     let min_share = total_f * 0.008;
@@ -300,7 +296,7 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
                 }
             })
             .collect();
-        accent_bins.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        accent_bins.sort_by(|a, b| b.0.total_cmp(&a.0));
 
         let group_d2 = 0.06f32 * 0.06f32;
         struct AccentGroup {
@@ -344,7 +340,7 @@ pub fn extract_dominant_colors(img: &DynamicImage, k: usize) -> Vec<String> {
                 (score, avg_rgb, avg_lab)
             })
             .collect();
-        scored_accents.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        scored_accents.sort_by(|a, b| b.0.total_cmp(&a.0));
 
         let mut added_accents = 0usize;
         for &(_, rgb, lab) in &scored_accents {

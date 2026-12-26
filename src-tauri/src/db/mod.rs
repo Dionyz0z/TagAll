@@ -893,8 +893,7 @@ pub fn search_images(
         candidates.sort_by(|a, b| {
             b.score
                 .unwrap_or(0.0)
-                .partial_cmp(&a.score.unwrap_or(0.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
+                .total_cmp(&a.score.unwrap_or(0.0))
         });
     }
 

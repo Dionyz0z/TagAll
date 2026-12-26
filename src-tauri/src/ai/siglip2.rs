@@ -279,6 +279,9 @@ impl Siglip2Engine {
                     return None;
                 }
                 let cos: f32 = img_emb.iter().zip(txt_emb.iter()).map(|(a, b)| a * b).sum();
+                if !cos.is_finite() {
+                    return None;
+                }
                 // Map typical SigLIP2 cosine range (~0.08 .. 0.28) to calibrated confidence [0..1]
                 let calibrated = (1.0 / (1.0 + (-((cos - 0.12) * 18.0)).exp())).clamp(0.0, 0.99);
                 if calibrated >= TAG_STORE_FLOOR {
@@ -289,10 +292,7 @@ impl Siglip2Engine {
             })
             .collect();
 
-        scored.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         scored.truncate(8);
 
         Ok((img_emb, scored))

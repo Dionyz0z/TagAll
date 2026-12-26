@@ -239,10 +239,7 @@ pub fn build_booru_filename(
             return b.confirmed.cmp(&a.confirmed);
         }
 
-        let conf_cmp = b
-            .confidence
-            .partial_cmp(&a.confidence)
-            .unwrap_or(std::cmp::Ordering::Equal);
+        let conf_cmp = b.confidence.total_cmp(&a.confidence);
         if conf_cmp != std::cmp::Ordering::Equal {
             return conf_cmp;
         }

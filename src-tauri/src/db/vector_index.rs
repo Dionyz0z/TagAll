@@ -147,7 +147,7 @@ impl VectorIndex {
             .filter_map(|(idx, &image_id)| {
                 let slice = &self.data[idx * self.dim..(idx + 1) * self.dim];
                 let score: f32 = slice.iter().zip(q.iter()).map(|(a, b)| a * b).sum();
-                if score >= min_score {
+                if score.is_finite() && score >= min_score {
                     Some((image_id, score))
                 } else {
                     None
@@ -155,7 +155,7 @@ impl VectorIndex {
             })
             .collect();
 
-        scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
         if scored.len() > top_k {
             scored.truncate(top_k);
         }

@@ -197,6 +197,9 @@ impl CaformerTagger {
             } else {
                 raw_v
             };
+            if !prob.is_finite() {
+                continue;
+            }
 
             if item.category == "rating" {
                 let clean_r = item.name.strip_prefix("rating:").unwrap_or(&item.name);
@@ -218,11 +221,7 @@ impl CaformerTagger {
             }
         }
 
-        tags.sort_by(|a, b| {
-            b.confidence
-                .partial_cmp(&a.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        tags.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
         tags.truncate(150);
 
         if (best_rating.0 == "explicit" || best_rating.0 == "questionable") && best_rating.1 >= 0.35
