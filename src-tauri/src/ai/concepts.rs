@@ -43,16 +43,11 @@ const BUILTIN_CONCEPTS: &[(&str, &str, &str)] = &[
     ("political_compass_meme", "general", "four quadrant red blue green yellow political compass meme"),
     ("virgin_vs_chad", "general", "virgin walk versus stride chad comparison meme illustration"),
     ("pepe_the_frog", "character", "pepe the green cartoon frog meme character"),
-    ("sad_pepe", "character", "sad crying pepe the green frog meme"),
-    ("smug_pepe", "character", "smug grinning pepe the green frog meme"),
-    ("apu_apustaja", "character", "crudely drawn cute little green frog helper apu meme"),
+    ("apu_apustaja", "character", "crudely drawn cute little frog helper apu apustaja"),
     ("wojak", "character", "bald white lineart feels guy wojak meme character"),
-    ("soyjak", "character", "pointing open mouth glasses stubble soyjak wojak meme face"),
-    ("crying_wojak", "character", "crying screaming wojak meme face behind smug mask"),
-    ("doomer", "character", "doomer wojak wearing black beanie smoking cigarette at night"),
-    ("chad_yes", "character", "nordic bearded blonde profile chad yes meme"),
-    ("tradwife_wojak", "character", "blonde girl in blue floral dress wojak meme"),
-    ("npc_wojak", "character", "grey blank expressionless npc wojak face meme"),
+    ("soyjak", "character", "pointing open mouth glasses stubble soyjak meme face"),
+    ("doomer", "character", "doomer wearing black beanie smoking cigarette at night meme"),
+    ("chad_yes", "character", "nordic bearded blonde profile yes chad meme"),
     ("gigachad", "character", "muscular monochrome jawline gigachad bodybuilder photo meme"),
     ("doge", "character", "famous side eye shiba inu doge meme dog"),
     ("cheems", "character", "sitting yellow shiba inu dog cheems bonk meme"),
@@ -429,7 +424,7 @@ mod tests {
             pepe_the_frog = rare golden pepe frog
         ";
         let specs = build_all_concept_specs(custom);
-        assert!(specs.len() > 180);
+        assert!(specs.len() >= 175);
 
         let pit = specs.iter().find(|s| s.tag == "pitbull").unwrap();
         assert!(pit.is_custom);

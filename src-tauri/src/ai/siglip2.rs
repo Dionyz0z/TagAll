@@ -315,14 +315,14 @@ impl Siglip2Engine {
             if cos > best_cos {
                 best_cos = cos;
             }
-            // Calibrate SigLIP 2 cosine similarity (~0.10..0.24) into [0..0.99] confidence
-            let calibrated = (1.0 / (1.0 + (-((cos - 0.135) * 24.0)).exp())).clamp(0.0, 0.99);
-            let min_floor = if item.is_custom {
-                TAG_STORE_FLOOR
-            } else {
-                0.28
-            };
-            if calibrated >= min_floor {
+            // Calibrate SigLIP 2 cosine similarity (~0.09..0.22 across Base/Large/So400m/Giant)
+            // onto the exact same [0.15..0.99] threshold scale used by CAFormer & live sliders:
+            //   cos ≈ 0.090 -> ~0.19 (stored >= 0.15 for live sliders, hidden at default 0.25)
+            //   cos ≈ 0.105 -> ~0.29 (Uncertain general >= 0.25)
+            //   cos ≈ 0.128 -> ~0.50 (Searchable general >= 0.50 / Uncertain character >= 0.50)
+            //   cos ≈ 0.157 -> ~0.75 (Searchable character >= 0.75)
+            let calibrated = (1.0 / (1.0 + (-((cos - 0.128) * 38.0)).exp())).clamp(0.0, 0.99);
+            if calibrated >= TAG_STORE_FLOOR {
                 raw_hits.push((item, cos, calibrated));
             }
         }
@@ -331,7 +331,7 @@ impl Siglip2Engine {
         let mut scored: Vec<ZeroShotPrediction> = raw_hits
             .into_iter()
             .filter_map(|(item, cos, calibrated)| {
-                let max_drop = if item.is_custom { 0.085 } else { 0.065 };
+                let max_drop = if item.is_custom { 0.09 } else { 0.07 };
                 if cos >= best_cos - max_drop {
                     Some(ZeroShotPrediction {
                         name: item.tag.clone(),
@@ -345,7 +345,7 @@ impl Siglip2Engine {
             .collect();
 
         scored.sort_by(|a, b| b.confidence.total_cmp(&a.confidence));
-        scored.truncate(10);
+        scored.truncate(12);
 
         Ok((img_emb, scored))
     }

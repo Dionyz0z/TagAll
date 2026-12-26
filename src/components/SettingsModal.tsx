@@ -351,7 +351,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-4xl h-[620px] max-h-[90vh] bg-[#17171a] border border-white/[0.08] rounded-xl shadow-2xl overflow-hidden flex flex-col"
+        className="w-[90vw] max-w-[1100px] h-[82vh] max-h-[780px] min-h-[560px] bg-[#17171a] border border-white/[0.08] rounded-xl shadow-2xl overflow-hidden flex flex-col"
       >
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-white/[0.06] flex items-center justify-between shrink-0">
@@ -630,11 +630,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           className="p-3 rounded-lg bg-white/[0.03] border border-white/[0.05] space-y-2"
                         >
                           <div className="flex items-start justify-between gap-3">
-                            <div className="space-y-0.5">
-                              <div className="text-xs font-semibold text-zinc-100 flex items-center gap-2">
+                            <div className="space-y-1">
+                              <div className="text-xs font-semibold text-zinc-100 flex items-center gap-2 flex-wrap">
                                 <span>{modelLabel(m)}</span>
                                 <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-400 font-mono font-normal">
-                                  {formatApproxSize(m.approxSizeMb)}
+                                  {t("settings.diskBadge", {
+                                    size: formatApproxSize(m.approxSizeMb),
+                                  })}
+                                </span>
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/10 border border-indigo-500/20 text-indigo-200 font-mono font-normal">
+                                  {t("settings.vramBadge", {
+                                    vram: m.vramHint,
+                                  })}
                                 </span>
                               </div>
                               <p className="text-[11px] text-zinc-400 leading-relaxed">
@@ -718,7 +725,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                   <div className="rounded-xl bg-[#111113] border border-white/[0.07] overflow-hidden divide-y divide-white/[0.05]">
                     {/* Table Header */}
-                    <div className="px-3.5 py-2 grid grid-cols-[1fr_130px_78px_104px] items-center gap-2 text-[10px] font-mono uppercase tracking-wider text-zinc-500 bg-white/[0.02]">
+                    <div className="px-4 py-2 grid grid-cols-[minmax(0,1fr)_136px_104px_112px] items-center gap-3 text-[10px] font-mono uppercase tracking-wider text-zinc-500 bg-white/[0.02]">
                       <span>{t("settings.colBestFirst")}</span>
                       <span>{t("settings.colIfPicked")}</span>
                       <span className="text-right">
@@ -752,7 +759,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               onSelectSemanticModel(m.id);
                             }
                           }}
-                          className={`px-3.5 py-2.5 transition-colors ${
+                          className={`px-4 py-3 transition-colors ${
                             isActive
                               ? "bg-purple-500/[0.11]"
                               : m.installed
@@ -760,7 +767,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               : "bg-transparent"
                           }`}
                         >
-                          <div className="grid grid-cols-[1fr_130px_78px_104px] items-center gap-2">
+                          <div className="grid grid-cols-[minmax(0,1fr)_136px_104px_112px] items-center gap-3">
                             {/* Column 1: Rank + Indicator + Name & Subtitle */}
                             <div className="min-w-0 flex items-start gap-2.5">
                               <div className="flex items-center gap-1.5 pt-0.5 shrink-0 font-mono text-[11px] text-zinc-500">
@@ -786,11 +793,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   >
                                     {modelLabel(m)}
                                   </span>
-                                  <span className="text-[10px] px-1.5 py-0.2 rounded bg-white/[0.05] text-zinc-400 font-mono">
-                                    {formatApproxSize(m.approxSizeMb)}
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 font-mono">
+                                    {t("settings.diskBadge", {
+                                      size: formatApproxSize(m.approxSizeMb),
+                                    })}
                                   </span>
                                 </div>
-                                <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                                <div className="text-[11px] text-zinc-400 leading-relaxed mt-0.5">
                                   {modelDesc(m)}
                                 </div>
                               </div>

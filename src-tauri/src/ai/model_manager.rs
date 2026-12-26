@@ -140,14 +140,15 @@ impl ModelId {
     }
 
     pub fn vram_hint(&self) -> &'static str {
+        // Real DirectML Windows DX12 loaded GPU VRAM (fp16 weights + vision & text encoders + DirectML execution workspaces)
         match self {
-            ModelId::CaformerB36 => "~0.6 GB",
-            ModelId::PpOcrV6s => "~0.2 GB",
-            ModelId::Siglip2Giant => "~6.0 GB",
-            ModelId::Siglip2So400m512 => "~4.0 GB",
-            ModelId::Siglip2So400m => "≥ 0.9 GB",
-            ModelId::Siglip2Large => "≥ 0.6 GB",
-            ModelId::Siglip2Base => "≥ 0.3 GB",
+            ModelId::CaformerB36 => "~1.1 GB",
+            ModelId::PpOcrV6s => "~0.4 GB",
+            ModelId::Siglip2Giant => "~7.2 GB",
+            ModelId::Siglip2So400m512 => "~5.0 GB",
+            ModelId::Siglip2So400m => "~4.2 GB",
+            ModelId::Siglip2Large => "~3.3 GB",
+            ModelId::Siglip2Base => "~1.5 GB",
         }
     }
 
