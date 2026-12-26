@@ -4,6 +4,9 @@ import { relaunch } from "@tauri-apps/plugin-process";
 export const RELEASES_LATEST_URL =
   "https://github.com/Dionyz0z/TagAll/releases/latest";
 
+const GITHUB_RELEASE_BY_TAG_API =
+  "https://api.github.com/repos/Dionyz0z/TagAll/releases/tags";
+
 export interface PendingUpdateInfo {
   version: string;
   currentVersion: string;
@@ -12,15 +15,49 @@ export interface PendingUpdateInfo {
   rawUpdate: Update;
 }
 
+/**
+ * Fetches live release notes directly from the published GitHub Release so any notes
+ * written or edited on the Draft release before/after publishing override the static
+ * CI-time `notes` string inside `latest.json`.
+ */
+async function fetchLiveGitHubReleaseBody(
+  version: string
+): Promise<string | null> {
+  const cleanVer = version.replace(/^v/i, "").trim();
+  if (!cleanVer) return null;
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 4500);
+  try {
+    const resp = await fetch(`${GITHUB_RELEASE_BY_TAG_API}/v${cleanVer}`, {
+      headers: { Accept: "application/vnd.github+json" },
+      signal: controller.signal,
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { body?: unknown };
+    if (typeof data.body === "string" && data.body.trim().length > 0) {
+      return data.body.trim();
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export async function checkForAppUpdate(): Promise<PendingUpdateInfo | null> {
   try {
     const update = await check({ timeout: 12000 });
     if (!update) return null;
+
+    const liveBody = await fetchLiveGitHubReleaseBody(update.version);
+
     return {
       version: update.version,
       currentVersion: update.currentVersion,
       date: update.date,
-      body: update.body,
+      body: liveBody ?? update.body,
       rawUpdate: update,
     };
   } catch (err) {

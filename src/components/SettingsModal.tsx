@@ -490,7 +490,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
 
                       {pendingUpdate.body && (
-                        <div className="text-[11px] text-zinc-300 whitespace-pre-wrap max-h-28 overflow-y-auto bg-black/25 rounded-md p-2.5 leading-relaxed">
+                        <div className="text-[11px] text-zinc-300 whitespace-pre-wrap max-h-44 overflow-y-auto bg-black/25 rounded-md p-2.5 leading-relaxed">
                           {pendingUpdate.body}
                         </div>
                       )}
