@@ -54,6 +54,10 @@ fn try_build_gpu_session(env: &Environment, model_path: &Path) -> Result<Session
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
         .map_err(|e| anyhow::anyhow!("{e}"))?
+        .with_memory_pattern(false)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
+        .with_parallel_execution(false)
+        .map_err(|e| anyhow::anyhow!("{e}"))?
         .with_execution_providers([DirectML::default().build(), CPU::default().build()])
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .commit_from_file(model_path)

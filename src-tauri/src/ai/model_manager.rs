@@ -150,14 +150,14 @@ impl ModelId {
     pub fn description(&self) -> &'static str {
         match self {
             ModelId::PixaiTaggerV1 => {
-                "Highest detail & character/IP accuracy · 30,877 tags (incl. styles) · 1008 px"
-            }
+            "Highest detail & character/IP accuracy · FP16 fused MHA · 30,877 tags (incl. styles) · 1008 px"
+        }
             ModelId::CamieTaggerV2 => {
                 "Largest vocabulary · 70,527 Danbooru tags (rare characters, artists, series) · 512 px"
             }
             ModelId::WdEva02LargeV3 => {
-                "SmilingWolf gold-standard clean precision · 10,861 curated tags · 448 px"
-            }
+            "SmilingWolf gold-standard clean precision · FP16 · 10,861 curated tags · 448 px"
+        }
             ModelId::CaformerB36 => {
                 "Fastest & lightest preset (default) · 12,476 Danbooru v4 tags · 384 px"
             }
@@ -186,7 +186,7 @@ impl ModelId {
         match self {
             ModelId::PixaiTaggerV1 => 946,
             ModelId::CamieTaggerV2 => 789,
-            ModelId::WdEva02LargeV3 => 1215,
+            ModelId::WdEva02LargeV3 => 603,
             ModelId::CaformerB36 => 268,
             ModelId::PpOcrV6s => 25,
             ModelId::Siglip2Giant => 3750,
@@ -198,11 +198,11 @@ impl ModelId {
     }
 
     pub fn vram_hint(&self) -> &'static str {
-        // Real DirectML Windows DX12 loaded GPU VRAM (weights + DirectML execution workspaces)
+        // Real DirectML Windows DX12 loaded GPU VRAM (FP16 weights + DirectML execution workspaces)
         match self {
             ModelId::PixaiTaggerV1 => "~3.0 GB",
             ModelId::CamieTaggerV2 => "~1.8 GB",
-            ModelId::WdEva02LargeV3 => "~2.1 GB",
+            ModelId::WdEva02LargeV3 => "~1.3 GB",
             ModelId::CaformerB36 => "~0.9 GB",
             ModelId::PpOcrV6s => "~0.4 GB",
             ModelId::Siglip2Giant => "~7.2 GB",
@@ -258,9 +258,25 @@ impl ModelId {
     pub fn is_installed(&self, models_root: &Path) -> bool {
         let dir = models_root.join(self.folder_name());
         if self.is_tagger() {
-            let has_onnx = onnx_weight_file_ready(&dir, "model_fp16.onnx")
-                || onnx_weight_file_ready(&dir, "model.onnx")
-                || onnx_weight_file_ready(&dir, "camie-tagger-v2.onnx");
+            // Require `model_fp16_mha.onnx` (fused MultiHeadAttention) for PixAI v1.0 so non-MHA
+            // `model_fp16.onnx` downloads can be cleanly upgraded via the Download button.
+            let has_onnx = match self {
+                ModelId::PixaiTaggerV1 => {
+                    onnx_weight_file_ready(&dir, "model_fp16_mha.onnx")
+                        || onnx_weight_file_ready(&dir, "model.onnx")
+                }
+                ModelId::WdEva02LargeV3 => {
+                    onnx_weight_file_ready(&dir, "wd-eva02-large-tagger-v3-fp16.onnx")
+                        || onnx_weight_file_ready(&dir, "model_fp16.onnx")
+                        || onnx_weight_file_ready(&dir, "model.onnx")
+                }
+                _ => {
+                    onnx_weight_file_ready(&dir, "model_fp16_mha.onnx")
+                        || onnx_weight_file_ready(&dir, "model_fp16.onnx")
+                        || onnx_weight_file_ready(&dir, "model.onnx")
+                        || onnx_weight_file_ready(&dir, "camie-tagger-v2.onnx")
+                }
+            };
             let has_vocab = [
                 "selected_tags.csv",
                 "camie-tagger-v2-metadata.json",
@@ -626,9 +642,12 @@ where
                 .await
                 .unwrap_or_default();
 
+            // Prefer `model_fp16_mha.onnx` (FP16 with fused com.microsoft.MultiHeadAttention — ~1.5× faster on DirectML)
             let onnx_remote = if root_files.is_empty()
-                || root_files.iter().any(|p| p == "model_fp16.onnx")
+                || root_files.iter().any(|p| p == "model_fp16_mha.onnx")
             {
+                "model_fp16_mha.onnx"
+            } else if root_files.iter().any(|p| p == "model_fp16.onnx") {
                 "model_fp16.onnx"
             } else {
                 "model.onnx"
@@ -644,6 +663,12 @@ where
                 &mut on_progress,
             )
             .await?;
+
+            // Remove legacy non-fused `model_fp16.onnx` if upgrading to `model_fp16_mha.onnx`
+            if onnx_remote == "model_fp16_mha.onnx" && target_dir.join("model_fp16.onnx").is_file()
+            {
+                let _ = tokio::fs::remove_file(target_dir.join("model_fp16.onnx")).await;
+            }
 
             download_hf_file(
                 &client,
@@ -721,32 +746,65 @@ where
         }
 
         ModelId::WdEva02LargeV3 => {
-            let repo = "SmilingWolf/wd-eva02-large-tagger-v3";
-            let root_files = list_hf_repo_files(&client, repo, None)
+            // Prefer AMP mixed-precision FP16 export (~603 MB vs 1.26 GB FP32, half the VRAM & download)
+            let fp16_repo = "sugarknight/wd-eva02-large-tagger-v3-fp16";
+            let fp16_files = list_hf_repo_files(&client, fp16_repo, None)
                 .await
                 .unwrap_or_default();
 
-            download_onnx_with_optional_data(
-                &client,
-                id_str,
-                repo,
-                "model.onnx",
-                "model.onnx",
-                &root_files,
-                &target_dir,
-                &mut on_progress,
-            )
-            .await?;
+            if fp16_files
+                .iter()
+                .any(|p| p == "wd-eva02-large-tagger-v3-fp16.onnx")
+            {
+                download_onnx_with_optional_data(
+                    &client,
+                    id_str,
+                    fp16_repo,
+                    "wd-eva02-large-tagger-v3-fp16.onnx",
+                    "wd-eva02-large-tagger-v3-fp16.onnx",
+                    &fp16_files,
+                    &target_dir,
+                    &mut on_progress,
+                )
+                .await?;
 
-            download_hf_file(
-                &client,
-                id_str,
-                repo,
-                "selected_tags.csv",
-                &target_dir.join("selected_tags.csv"),
-                &mut on_progress,
-            )
-            .await?;
+                download_hf_file(
+                    &client,
+                    id_str,
+                    fp16_repo,
+                    "selected_tags.csv",
+                    &target_dir.join("selected_tags.csv"),
+                    &mut on_progress,
+                )
+                .await?;
+            } else {
+                let repo = "SmilingWolf/wd-eva02-large-tagger-v3";
+                let root_files = list_hf_repo_files(&client, repo, None)
+                    .await
+                    .unwrap_or_default();
+
+                download_onnx_with_optional_data(
+                    &client,
+                    id_str,
+                    repo,
+                    "model.onnx",
+                    "model.onnx",
+                    &root_files,
+                    &target_dir,
+                    &mut on_progress,
+                )
+                .await?;
+
+                download_hf_file(
+                    &client,
+                    id_str,
+                    repo,
+                    "selected_tags.csv",
+                    &target_dir.join("selected_tags.csv"),
+                    &mut on_progress,
+                )
+                .await?;
+            }
         }
 
         ModelId::CaformerB36 => {
@@ -933,5 +991,14 @@ mod tests {
         std::fs::write(camie_dir.join("camie-tagger-v2.onnx"), vec![0u8; 1024]).unwrap();
         std::fs::write(camie_dir.join("camie-tagger-v2-metadata.json"), b"{}").unwrap();
         assert!(!ModelId::CamieTaggerV2.is_installed(tmp.path()));
+
+        // PixAI v1.0 must require `model_fp16_mha.onnx` (or full `model.onnx`), not plain `model_fp16.onnx`
+        let pixai_dir = tmp.path().join("pixai_v1");
+        std::fs::create_dir_all(&pixai_dir).unwrap();
+        std::fs::write(pixai_dir.join("selected_tags.csv"), b"tag_id,name,category\n0,1girl,0\n").unwrap();
+        std::fs::write(pixai_dir.join("model_fp16.onnx"), vec![0u8; 17 * 1024 * 1024]).unwrap();
+        assert!(!ModelId::PixaiTaggerV1.is_installed(tmp.path()));
+        std::fs::write(pixai_dir.join("model_fp16_mha.onnx"), vec![0u8; 17 * 1024 * 1024]).unwrap();
+        assert!(ModelId::PixaiTaggerV1.is_installed(tmp.path()));
     }
 }

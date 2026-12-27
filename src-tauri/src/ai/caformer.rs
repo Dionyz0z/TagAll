@@ -255,6 +255,8 @@ fn load_tagger_vocab(model_dir: &Path, model_id: ModelId) -> Result<Vec<TagVocab
 
 fn resolve_tagger_onnx_path(model_dir: &Path) -> Result<std::path::PathBuf> {
     for candidate in [
+        "model_fp16_mha.onnx",
+        "wd-eva02-large-tagger-v3-fp16.onnx",
         "model_fp16.onnx",
         "model.onnx",
         "camie-tagger-v2.onnx",
