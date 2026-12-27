@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://dionyz0z.github.io/TagAll/sitemap.xml

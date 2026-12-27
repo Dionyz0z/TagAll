@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TagAll — Local AI Image Tagger, Hybrid Search &amp; Booru-Style Renamer for Windows</title>
+  <meta name="description" content="Organize, auto-tag, and search art, anime, meme, and screenshot folders 100% locally on Windows. Open-source offline alternative to Eagle, refern, and Hydrus powered by CAFormer B36, SigLIP 2, and PP-OCRv6." />
+  <meta name="robots" content="index, follow" />
+  <meta name="theme-color" content="#111113" />
+  <link rel="canonical" href="https://dionyz0z.github.io/TagAll/" />
+
+  <!-- Icons (strictly relative) -->
+  <link rel="icon" type="image/svg+xml" href="./assets/tagall-icon-dark.svg" />
+  <link rel="icon" type="image/png" sizes="64x64" href="./assets/icon-64.png" />
+  <link rel="shortcut icon" href="./assets/favicon.ico" />
+
+  <!-- OpenGraph -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="TagAll" />
+  <meta property="og:title" content="TagAll — Local AI Image Tagger, Hybrid Search &amp; Booru-Style Renamer" />
+  <meta property="og:description" content="Auto-tag, OCR, and search messy image, meme, screenshot, and art folders 100% offline on Windows. No cloud, no Python setup, no sidecar clutter." />
+  <meta property="og:url" content="https://dionyz0z.github.io/TagAll/" />
+  <meta property="og:image" content="https://dionyz0z.github.io/TagAll/assets/app-preview.jpg" />
+  <meta property="og:image:type" content="image/jpeg" />
+  <meta property="og:image:width" content="1919" />
+  <meta property="og:image:height" content="1030" />
+  <meta property="og:image:alt" content="TagAll Windows desktop app showing uncropped masonry gallery, Danbooru character tags, PP-OCRv6 text recognition, and Booru-style rename preview" />
+
+  <!-- Twitter Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="TagAll — Local AI Image Tagger, Hybrid Search &amp; Booru-Style Renamer" />
+  <meta name="twitter:description" content="Local open-source Windows image organizer with CAFormer B36 tagging, SigLIP 2 semantic search, PP-OCRv6 text search, and 1-click undo Booru renamer." />
+  <meta name="twitter:image" content="https://dionyz0z.github.io/TagAll/assets/app-preview.jpg" />
+  <meta name="twitter:image:alt" content="TagAll dark UI masonry gallery and AI tag inspector on Windows" />
+
+  <!-- Stylesheet (strictly relative) -->
+  <link rel="stylesheet" href="./styles.css" />
+
+  <!-- Structured Data: SoftwareApplication -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "TagAll",
+    "url": "https://dionyz0z.github.io/TagAll/",
+    "downloadUrl": "https://github.com/Dionyz0z/TagAll/releases/latest",
+    "codeRepository": "https://github.com/Dionyz0z/TagAll",
+    "applicationCategory": "MultimediaApplication",
+    "applicationSubCategory": "Image Organizer and Local AI Tagger",
+    "operatingSystem": "Windows 10, Windows 11 (x64)",
+    "softwareVersion": "0.2.0",
+    "isAccessibleForFree": true,
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "screenshot": "https://dionyz0z.github.io/TagAll/assets/app-preview.jpg",
+    "description": "TagAll is a local, 100% offline open-source Windows desktop application for organizing, auto-tagging, searching, and batch-renaming image, art, anime, meme, and screenshot folders in-place. It serves as a lightweight local Windows alternative to Eagle, refern, and Hydrus Network without paid licenses, vault duplication, Python setup, or sidecar files, combining CAFormer B36 Danbooru v4 tagging, SigLIP 2 multilingual semantic search, and PP-OCRv6 text recognition via DirectML GPU acceleration.",
+    "featureList": [
+      "100% offline in-place folder indexing with zero .txt or .xmp sidecar clutter",
+      "CAFormer B36 local AI tagging across 12,476 Danbooru v4 tags and safety ratings",
+      "SigLIP 2 multilingual (English & German) semantic search, visual similarity, and zero-shot custom concepts",
+      "PP-OCRv6 local 50-language text recognition for memes, comics, and screenshots",
+      "Live SQLite confidence threshold sliders without re-running ONNX inference",
+      "Smart Booru-style batch filename renamer with sub-tag deduplication and 1-click undo",
+      "DirectML GPU acceleration on NVIDIA, AMD, and Intel GPUs (< 3.5 GB VRAM default) with automatic CPU fallback"
+    ],
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="./" class="brand" aria-label="TagAll Home">
+        <img src="./assets/tagall-icon-dark.svg" alt="TagAll icon" class="brand-icon" width="24" height="24" />
+        <span>TagAll</span>
+        <span class="version-pill" data-release-tag>v0.2.0</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#ai-models">AI Pipeline</a>
+        <a href="#comparison">Comparison</a>
+        <a href="#quickstart">Quick Start</a>
+      </nav>
+
+      <div class="header-actions">
+        <a class="btn-sm btn-ghost" href="https://github.com/Dionyz0z/TagAll" rel="noopener">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.09 3.29 9.4 7.86 10.92.58.11.79-.25.79-.56 0-.27-.01-1.17-.02-2.12-3.2.7-3.88-1.36-3.88-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.24 2.75.12 3.04.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.38-5.26 5.67.41.36.78 1.06.78 2.14 0 1.55-.01 2.79-.01 3.17 0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <a class="btn-sm btn-primary-sm" data-dl="setup" href="https://github.com/Dionyz0z/TagAll/releases/latest">
+          Download
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span>100% Local &amp; Offline &middot; DirectML GPU &middot; GPL-3.0 Open Source</span>
+        </div>
+
+        <h1>Organize, auto-tag &amp; search messy image folders — 100% locally.</h1>
+
+        <p class="hero-sub">
+          <strong>No cloud. No Python setup. No extra files dumped into your folders.</strong>
+          TagAll indexes your existing art, anime, meme, and screenshot directories in-place on Windows using local ONNX vision, OCR, and multilingual semantic search.
+        </p>
+
+        <div class="cta-group">
+          <a class="dl-btn dl-btn-primary" data-dl="setup" href="https://github.com/Dionyz0z/TagAll/releases/latest">
+            <svg class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="7 10 12 15 17 10"/>
+              <line x1="12" y1="15" x2="12" y2="3"/>
+            </svg>
+            <span class="dl-text">
+              <span class="dl-title">Download Windows Installer</span>
+              <span class="dl-meta" data-setup-meta>Installer (-setup.exe) &middot; Win 10/11 x64</span>
+            </span>
+          </a>
+
+          <a class="dl-btn dl-btn-secondary" data-dl="portable" href="https://github.com/Dionyz0z/TagAll/releases/latest">
+            <svg class="dl-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 8v13H3V8"/>
+              <path d="M1 3h22v5H1z"/>
+              <path d="M10 12h4"/>
+            </svg>
+            <span class="dl-text">
+              <span class="dl-title">Download Portable .zip</span>
+              <span class="dl-meta" data-portable-meta>Portable (.zip) &middot; Win 10/11 x64</span>
+            </span>
+          </a>
+        </div>
+
+        <div class="cta-links">
+          <span>Windows 10 / 11 (64-bit) &middot; NVIDIA, AMD &amp; Intel DirectX 12 GPUs (&lt; 3.5 GB VRAM default)</span>
+          <a href="https://github.com/Dionyz0z/TagAll/releases/latest" rel="noopener">All Releases &amp; Notes &nearr;</a>
+          <a href="https://github.com/Dionyz0z/TagAll" rel="noopener">Source Code (Rust + Tauri v2) &nearr;</a>
+        </div>
+      </div>
+
+      <div class="preview-wrap">
+        <div class="window-frame">
+          <img
+            src="./assets/app-preview.jpg"
+            alt="TagAll Desktop App showing uncropped masonry image grid, Smart Views, Danbooru character and trait suggestions, OCR badge, and live Booru-style rename preview"
+            width="1919"
+            height="1030"
+            fetchpriority="high"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Core Features -->
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Workflow</div>
+          <h2>Built for messy downloads, art archives &amp; meme folders</h2>
+          <p>Designed for fast keyboard- and mouse-driven browsing without forcing your files into a proprietary database vault.</p>
+        </div>
+
+        <div class="feature-grid">
+          <article class="card">
+            <div class="card-head">
+              <span class="card-badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              </span>
+              <h3>Hybrid Tag, OCR &amp; Meaning Search</h3>
+            </div>
+            <p>Combine Booru tag queries (<code>1girl -explicit</code>), recognized text inside images (<code>ocr:meme</code>), visual similarity, and plain-language meaning search in English and German.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <span class="card-badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              </span>
+              <h3>In-Place Folders, Zero Sidecars</h3>
+            </div>
+            <p>Your images stay exactly where they are. TagAll never duplicates files into a closed vault and never litters folders with <code>.txt</code> or <code>.xmp</code> sidecars. SHA-256 tracking keeps tags attached across moves.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <span class="card-badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+              </span>
+              <h3>Live Confidence Thresholds</h3>
+            </div>
+            <p>High-confidence tags become searchable immediately while uncertain guesses (<code>&ge; 0.15</code>) stay dimmed as one-click suggestions. Adjust strictness sliders anytime in milliseconds via SQLite without re-scanning.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <span class="card-badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>
+              </span>
+              <h3>Uncropped Masonry &amp; Smart Views</h3>
+            </div>
+            <p>Virtualized shortest-column masonry using crisp <code>640px</code> WebP thumbnails — no cropped heads on portraits. Includes Smart Views, NSFW blur/hide toggles, OkLab color palettes, and EN/DE UI.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <span class="card-badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+              </span>
+              <h3>Booru-Style Renamer (1-Click Undo)</h3>
+            </div>
+            <p>Turn random hashes or <code>Screenshot_2026...png</code> into clean, descriptive filenames with redundant sub-tag deduplication (drops <code>teeth</code> when <code>sharp_teeth</code> exists), live preview, and instant batch rollback.</p>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <span class="card-badge" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg>
+              </span>
+              <h3>DirectML GPU (&lt; 3.5 GB VRAM default)</h3>
+            </div>
+            <p>Runs out of the box on NVIDIA, AMD, and Intel GPUs on Windows without CUDA or ROCm installs. Includes a one-click <strong>Free VRAM</strong> button and automatic CPU fallback.</p>
+          </article>
+        </div>
+
+        <div class="rename-demo" aria-label="Booru filename rename example">
+          <span class="rename-label">Rename preview</span>
+          <span class="rename-sep" aria-hidden="true"></span>
+          <span class="rename-from">IMG_4821_final.jpg</span>
+          <span class="rename-arrow" aria-hidden="true">&rarr;</span>
+          <span class="rename-to">1042_1girl_sunset_rooftop_long_hair.jpg</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Local AI Models -->
+    <section id="ai-models" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Under the Hood</div>
+          <h2>Three specialized local ONNX pipelines, zero Python runtime</h2>
+          <p>Built with Rust, Tauri v2, SQLite (FTS5), and ONNX Runtime (<code>ort</code> v2 DirectML). Download models once inside <strong>Settings &rarr; AI Models</strong> and run completely offline.</p>
+        </div>
+
+        <div class="pipeline-grid">
+          <article class="pipeline-card">
+            <span class="model-tag emerald">CAFormer B36 &middot; dbv4-full</span>
+            <h3>Art, Anime &amp; Character Tagging</h3>
+            <p>High-precision vision backbone trained across 12,476 Danbooru v4 tags in standardized <code>snake_case</code>.</p>
+            <ul class="spec-list">
+              <li>Recognizes characters, traits, outfits, poses, and composition</li>
+              <li>Automatic General / Sensitive / Questionable / Explicit rating</li>
+              <li>Tag aliases, merging, and per-category confidence sliders</li>
+            </ul>
+          </article>
+
+          <article class="pipeline-card">
+            <span class="model-tag indigo">SigLIP 2 &middot; Base to So400m / Giant</span>
+            <h3>Semantic Search &amp; Zero-Shot Concepts</h3>
+            <p>Multilingual vision-language embeddings bridging natural language queries and real-world / meme imagery.</p>
+            <ul class="spec-list">
+              <li>Plain-language search in English &amp; German</li>
+              <li>One-click visual similarity search from any image</li>
+              <li>180+ built-in meme/screenshot tags + editable <code>custom_tags.txt</code> (0 MB extra VRAM)</li>
+            </ul>
+          </article>
+
+          <article class="pipeline-card">
+            <span class="model-tag sky">PP-OCRv6 &middot; 50 Languages</span>
+            <h3>Meme, Comic &amp; Screenshot OCR</h3>
+            <p>Fast local text detection and recognition indexed directly into SQLite FTS5 full-text search.</p>
+            <ul class="spec-list">
+              <li>Finds dialogue, tweets, captions, and UI labels inside images</li>
+              <li>Built-in noise filtering for clean OCR snippets</li>
+              <li>One-click copy or per-line / batch OCR clear</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Factual Comparison -->
+    <section id="comparison" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Positioning</div>
+          <h2>Where TagAll fits among Windows image organizers</h2>
+          <p>If you want a local, open-source Windows alternative to <strong>Eagle</strong>, <strong>refern</strong>, or <strong>Hydrus Network</strong> that works directly on your existing folders with integrated local AI:</p>
+        </div>
+
+        <div class="table-wrap">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-tagall">TagAll</th>
+                <th>Eagle</th>
+                <th>refern</th>
+                <th>Hydrus Network</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>File storage model</td>
+                <td class="col-tagall"><span class="check-yes">&#10003;</span> In-place folders (no vault copy)</td>
+                <td>Managed <code>.library</code> vault</td>
+                <td>Local workspace / optional cloud sync</td>
+                <td>Content-addressed hash store</td>
+              </tr>
+              <tr>
+                <td>Built-in local AI tagging &amp; OCR</td>
+                <td class="col-tagall"><span class="check-yes">&#10003;</span> CAFormer B36 + SigLIP 2 (Base&ndash;Giant) + PP-OCRv6 + custom tags</td>
+                <td>Via community plugins</td>
+                <td>Local ONNX (fixed FP32 preset)</td>
+                <td>Via external Python tools</td>
+              </tr>
+              <tr>
+                <td>Offline &amp; account-free</td>
+                <td class="col-tagall"><span class="check-yes">&#10003;</span> 100% offline, zero telemetry</td>
+                <td>Offline after license check</td>
+                <td>Offline desktop (paid license / trial)</td>
+                <td>100% offline</td>
+              </tr>
+              <tr>
+                <td>Booru batch file renamer on disk</td>
+                <td class="col-tagall"><span class="check-yes">&#10003;</span> Built-in with 1-click undo</td>
+                <td>Virtual metadata titles</td>
+                <td>Virtual board items</td>
+                <td>Export-time templates</td>
+              </tr>
+              <tr>
+                <td>License</td>
+                <td class="col-tagall">Open Source (GPL-3.0)</td>
+                <td>Proprietary (paid)</td>
+                <td>Proprietary (paid / trial)</td>
+                <td>Open Source (WTFPL)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start & Notes -->
+    <section id="quickstart" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div class="section-kicker">Get Started</div>
+          <h2>Up and running in under two minutes</h2>
+        </div>
+
+        <div class="two-col">
+          <ol class="steps-list">
+            <li>
+              <span class="step-num">1</span>
+              <div class="step-body">
+                <strong class="step-title">Install or unpack Portable Mode</strong>
+                <span>Run the Windows <code>-setup.exe</code> installer, or extract <code>portable.zip</code> anywhere — portable mode keeps its SQLite DB, thumbnails, and AI models inside <code>./data/</code> next to <code>TagAll.exe</code>.</span>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">2</span>
+              <div class="step-body">
+                <strong class="step-title">Add any existing image folder</strong>
+                <span>Point TagAll at your downloads, meme archive, or art folder. Your files stay untouched in their original directory hierarchy.</span>
+              </div>
+            </li>
+            <li>
+              <span class="step-num">3</span>
+              <div class="step-body">
+                <strong class="step-title">Download local models once &amp; tag</strong>
+                <span>Open <strong>Settings &rarr; AI Models</strong> to fetch CAFormer B36, your preferred SigLIP 2 preset, and PP-OCRv6 — then tag single images, selections, or entire folders offline.</span>
+              </div>
+            </li>
+          </ol>
+
+          <div class="info-box">
+            <h3>System Requirements &amp; Binary Verification</h3>
+            <p><strong>OS:</strong> Windows 10 or Windows 11 (64-bit x64)<br />
+               <strong>GPU:</strong> Any DirectX 12 GPU (NVIDIA, AMD, or Intel) with 4 GB+ VRAM recommended; automatic CPU fallback included.</p>
+            <div class="notice-callout">
+              <strong>Note on Windows SmartScreen:</strong> Prebuilt binaries are built transparently via GitHub Actions (<code>release.yml</code>) and are not commercially code-signed. If SmartScreen appears on first launch, click <strong>More info &rarr; Run anyway</strong>, or compile directly from source with <code>npm run tauri:build</code>.
+            </div>
+            <p>
+              <a data-dl="setup" href="https://github.com/Dionyz0z/TagAll/releases/latest"><strong>Download latest Windows Setup (.exe) &rarr;</strong></a>
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>TagAll</strong> &middot; Licensed under <a href="https://github.com/Dionyz0z/TagAll/blob/main/LICENSE" rel="noopener">GNU GPL v3.0</a> &middot; Built with Rust, Tauri v2, React, SQLite FTS5 &amp; DirectML.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/Dionyz0z/TagAll" rel="noopener">GitHub Repository</a>
+        <a href="https://github.com/Dionyz0z/TagAll/releases/latest" rel="noopener">Releases</a>
+        <a href="https://github.com/Dionyz0z/TagAll/issues" rel="noopener">Issues</a>
+        <a href="./sitemap.xml">Sitemap</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>
