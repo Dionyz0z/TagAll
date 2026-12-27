@@ -327,7 +327,7 @@ code {
   border-bottom-color: var(--text-bright);
 }
 
-/* App Screenshot Showcase — wider breakout so tags remain legible on 1440p / 4K */
+/* App Screenshot Showcase - wider breakout so tags remain legible on 1440p / 4K */
 .preview-wrap {
   width: min(94vw, 1500px);
   margin: 2.35rem auto 0;
@@ -437,7 +437,7 @@ code {
   color: var(--text-secondary);
 }
 
-/* Rename Before/After Mini Demo — compact centered bar like TagAll's floating action bar */
+/* Rename Before/After Mini Demo - compact centered bar like TagAll's floating action bar */
 .rename-demo {
   width: fit-content;
   max-width: 100%;
