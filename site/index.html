@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>TagAll - Local AI Image Tagger, Hybrid Search &amp; Booru-Style Renamer for Windows</title>
-  <meta name="description" content="Organize, auto-tag, and search art, anime, meme, and screenshot folders 100% locally on Windows. Open-source offline alternative to Eagle, refern, and Hydrus powered by CAFormer B36, SigLIP 2, and PP-OCRv6." />
+  <meta name="description" content="Organize, auto-tag, and search art, anime, meme, and screenshot folders 100% locally on Windows. Open-source offline alternative to Eagle, refern, and Hydrus with selectable Booru taggers (PixAI v1.0, Camie v2, WD EVA02 v3, CAFormer B36), SigLIP 2, and PP-OCRv6." />
   <meta name="robots" content="index, follow" />
   <meta name="google-site-verification" content="Rwz9tbB-56tYEA9RYnh_o4lvwpRF6DZPQesQ0r5eNWU" />
   <meta name="theme-color" content="#111113" />
@@ -30,7 +30,7 @@
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="TagAll - Local AI Image Tagger, Hybrid Search &amp; Booru-Style Renamer" />
-  <meta name="twitter:description" content="Local open-source Windows image organizer with CAFormer B36 tagging, SigLIP 2 semantic search, PP-OCRv6 text search, and 1-click undo Booru renamer." />
+  <meta name="twitter:description" content="Local open-source Windows image organizer with selectable Booru taggers (PixAI v1.0, Camie v2, WD v3, CAFormer B36), SigLIP 2 semantic search, PP-OCRv6, and 1-click undo Booru renamer." />
   <meta name="twitter:image" content="https://dionyz0z.github.io/TagAll/assets/app-preview.jpg" />
   <meta name="twitter:image:alt" content="TagAll dark UI masonry gallery and AI tag inspector on Windows" />
 
@@ -49,17 +49,18 @@
     "applicationCategory": "MultimediaApplication",
     "applicationSubCategory": "Image Organizer and Local AI Tagger",
     "operatingSystem": "Windows 10, Windows 11 (x64)",
-    "softwareVersion": "0.2.0",
+    "softwareVersion": "0.3.0",
     "isAccessibleForFree": true,
     "license": "https://www.gnu.org/licenses/gpl-3.0.html",
     "screenshot": "https://dionyz0z.github.io/TagAll/assets/app-preview.jpg",
-    "description": "TagAll is a local, 100% offline open-source Windows desktop application for organizing, auto-tagging, searching, and batch-renaming image, art, anime, meme, and screenshot folders in-place. It serves as a lightweight local Windows alternative to Eagle, refern, and Hydrus Network without paid licenses, vault duplication, Python setup, or sidecar files, combining CAFormer B36 Danbooru v4 tagging, SigLIP 2 multilingual semantic search, and PP-OCRv6 text recognition via DirectML GPU acceleration.",
+    "description": "TagAll is a local, 100% offline open-source Windows desktop application for organizing, auto-tagging, searching, and batch-renaming image, art, anime, meme, and screenshot folders in-place. It serves as a lightweight local Windows alternative to Eagle, refern, and Hydrus Network without paid licenses, vault duplication, Python setup, or sidecar files, combining selectable Booru tagger presets (PixAI Tagger v1.0, Camie Tagger v2, WD EVA02-Large v3, and CAFormer B36), SigLIP 2 multilingual semantic search, and PP-OCRv6 text recognition via DirectML GPU acceleration.",
     "featureList": [
       "100% offline in-place folder indexing with zero .txt or .xmp sidecar clutter",
-      "CAFormer B36 local AI tagging across 12,476 Danbooru v4 tags and safety ratings",
+      "Selectable Art & Booru tagger presets: PixAI v1.0 (30,877 tags & style badges), Camie v2 (70,527 tags), WD EVA02-Large v3 (10,861 tags), and CAFormer B36 (12,476 tags)",
+      "1-click tagger-only re-scan when switching models while preserving manual tags, OCR text, and SigLIP 2 embeddings",
       "SigLIP 2 multilingual (English & German) semantic search, visual similarity, and zero-shot custom concepts",
       "PP-OCRv6 local 50-language text recognition for memes, comics, and screenshots",
-      "Live SQLite confidence threshold sliders without re-running ONNX inference",
+      "Live SQLite confidence threshold sliders across all tagger models without re-running ONNX inference",
       "Smart Booru-style batch filename renamer with sub-tag deduplication and 1-click undo",
       "DirectML GPU acceleration on NVIDIA, AMD, and Intel GPUs (< 3.5 GB VRAM default) with automatic CPU fallback"
     ],
@@ -77,7 +78,7 @@
       <a href="./" class="brand" aria-label="TagAll Home">
         <img src="./assets/tagall-icon-dark.svg" alt="TagAll icon" class="brand-icon" width="24" height="24" />
         <span>TagAll</span>
-        <span class="version-pill" data-release-tag>v0.2.0</span>
+        <span class="version-pill" data-release-tag>v0.3.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary">
@@ -198,9 +199,9 @@
               <span class="card-badge" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
               </span>
-              <h3>Live Confidence Thresholds</h3>
+              <h3>Live Thresholds &amp; 1-Click Re-Tag</h3>
             </div>
-            <p>High-confidence tags become searchable immediately while uncertain guesses (<code>&ge; 0.15</code>) stay dimmed as one-click suggestions. Adjust strictness sliders anytime in milliseconds via SQLite without re-scanning.</p>
+            <p>High-confidence tags become searchable immediately while uncertain guesses (<code>&ge; 0.15</code>) stay dimmed as one-click suggestions. Adjust sliders across all tagger models via SQLite in milliseconds, or switch taggers with a fast tagger-only re-scan.</p>
           </article>
 
           <article class="card">
@@ -255,13 +256,14 @@
 
         <div class="pipeline-grid">
           <article class="pipeline-card">
-            <span class="model-tag emerald">CAFormer B36 &middot; dbv4-full</span>
-            <h3>Art, Anime &amp; Character Tagging</h3>
-            <p>High-precision vision backbone trained across 12,476 Danbooru v4 tags in standardized <code>snake_case</code>.</p>
+            <span class="model-tag emerald">4 Presets &middot; PixAI / Camie / WDv3 / CAFormer</span>
+            <h3>Selectable Art &amp; Booru Taggers</h3>
+            <p>Pick the tagger that fits your library and GPU best, and switch anytime via 1-click tagger-only re-scan without re-running OCR or SigLIP 2.</p>
             <ul class="spec-list">
-              <li>Recognizes characters, traits, outfits, poses, and composition</li>
-              <li>Automatic General / Sensitive / Questionable / Explicit rating</li>
-              <li>Tag aliases, merging, and per-category confidence sliders</li>
+              <li><strong>PixAI v1.0</strong> (1008px): 30,877 tags incl. franchises/IPs, accessories &amp; cyan <code>style</code> badges</li>
+              <li><strong>Camie v2</strong> (512px): 70,527 tags covering rare characters, series &amp; artists</li>
+              <li><strong>WD EVA02-Large v3</strong> (448px): SmilingWolf's clean, curated 10,861-tag vocabulary</li>
+              <li><strong>CAFormer B36</strong> (384px): Fast, lightweight 12,476-tag default</li>
             </ul>
           </article>
 
@@ -320,7 +322,7 @@
               </tr>
               <tr>
                 <td>Built-in local AI tagging &amp; OCR</td>
-                <td class="col-tagall"><span class="check-yes">&#10003;</span> CAFormer B36 + SigLIP 2 (Base&ndash;Giant) + PP-OCRv6 + custom tags</td>
+                <td class="col-tagall"><span class="check-yes">&#10003;</span> 4 Booru taggers (PixAI v1, Camie v2, WD v3, CAFormer) + SigLIP 2 (Base-Giant) + PP-OCRv6 + custom tags</td>
                 <td>Via community plugins</td>
                 <td>Local ONNX (fixed FP32 preset)</td>
                 <td>Via external Python tools</td>
@@ -379,8 +381,8 @@
             <li>
               <span class="step-num">3</span>
               <div class="step-body">
-                <strong class="step-title">Download local models once &amp; tag</strong>
-                <span>Open <strong>Settings &rarr; AI Models</strong> to fetch CAFormer B36, your preferred SigLIP 2 preset, and PP-OCRv6, then tag single images, selections, or entire folders offline.</span>
+                <strong class="step-title">Pick your local models &amp; tag</strong>
+                <span>Open <strong>Settings &rarr; AI Models</strong> to choose your Booru tagger preset (CAFormer B36, PixAI v1.0, Camie v2, or WD EVA02 v3), SigLIP 2 preset, and PP-OCRv6, then tag single images, selections, or entire folders offline.</span>
               </div>
             </li>
           </ol>

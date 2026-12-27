@@ -563,6 +563,11 @@ code {
   padding-left: 0.95rem;
 }
 
+.spec-list strong {
+  color: var(--text-bright);
+  font-weight: 600;
+}
+
 .spec-list li::before {
   content: "›";
   position: absolute;
