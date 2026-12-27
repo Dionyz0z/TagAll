@@ -231,8 +231,10 @@ export interface ModelInfoDto {
 export interface ModelsOverviewDto {
   modelsRoot: string;
   activeProvider: string;
+  activeTaggerModel: string;
   activeSemanticModel: string;
   totalImages: number;
+  indexedForActiveTagger: number;
   indexedForActiveModel: number;
   models: ModelInfoDto[];
 }

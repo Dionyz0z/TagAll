@@ -6,7 +6,7 @@ pub mod siglip2;
 pub mod worker;
 
 use crate::ai::{
-    caformer::{CaformerPrediction, CaformerTagger},
+    caformer::{CaformerOutput, CaformerPrediction, CaformerTagger},
     model_manager::ModelId,
     pp_ocr::{OcrLineResult, PpOcrEngine},
     siglip2::{Siglip2Engine, ZeroShotPrediction},
@@ -27,6 +27,7 @@ use std::time::Instant;
 #[serde(rename_all = "camelCase")]
 pub struct ImageAiAnalysis {
     pub rating: String,
+    pub tagger_model_id: Option<String>,
     pub caformer_tags: Vec<CaformerPrediction>,
     pub siglip_tags: Vec<ZeroShotPrediction>,
     pub semantic_model_id: Option<String>,
@@ -89,6 +90,7 @@ pub fn build_ort_session(model_path: &Path, prefer_gpu: bool) -> Result<(Session
 pub struct AiRuntime {
     models_root: PathBuf,
     concept_cache_dir: PathBuf,
+    tagger_model: ModelId,
     semantic_model: ModelId,
     custom_concepts_text: String,
     prefer_gpu: bool,
@@ -103,10 +105,16 @@ impl AiRuntime {
     pub fn new(
         models_root: PathBuf,
         concept_cache_dir: PathBuf,
+        tagger_model: ModelId,
         semantic_model: ModelId,
         custom_concepts_text: String,
         prefer_gpu: bool,
     ) -> Self {
+        let tagger = if tagger_model.is_tagger() {
+            tagger_model
+        } else {
+            ModelId::CaformerB36
+        };
         let sem = if semantic_model.is_semantic() {
             semantic_model
         } else {
@@ -115,6 +123,7 @@ impl AiRuntime {
         Self {
             models_root,
             concept_cache_dir,
+            tagger_model: tagger,
             semantic_model: sem,
             custom_concepts_text,
             prefer_gpu,
@@ -137,6 +146,20 @@ impl AiRuntime {
 
     pub fn models_root(&self) -> &Path {
         &self.models_root
+    }
+
+    pub fn tagger_model(&self) -> ModelId {
+        self.tagger_model
+    }
+
+    pub fn set_tagger_model(&mut self, model: ModelId) {
+        if !model.is_tagger() {
+            return;
+        }
+        if self.tagger_model != model {
+            self.caformer = None;
+            self.tagger_model = model;
+        }
     }
 
     pub fn semantic_model(&self) -> ModelId {
@@ -187,13 +210,19 @@ impl AiRuntime {
         false
     }
 
-    fn ensure_caformer(&mut self) -> Result<Option<&mut CaformerTagger>> {
-        let dir = self.models_root.join(ModelId::CaformerB36.folder_name());
-        if !ModelId::CaformerB36.is_installed(&self.models_root) {
+    pub fn ensure_tagger(&mut self) -> Result<Option<&mut CaformerTagger>> {
+        let target = self.tagger_model;
+        if !target.is_installed(&self.models_root) {
             return Ok(None);
         }
-        if self.caformer.is_none() {
-            let (tagger, prov) = CaformerTagger::load(&dir, self.prefer_gpu)?;
+        let needs_load = self
+            .caformer
+            .as_ref()
+            .map(|t| t.model_id() != target)
+            .unwrap_or(true);
+        if needs_load {
+            let dir = self.models_root.join(target.folder_name());
+            let (tagger, prov) = CaformerTagger::load(target, &dir, self.prefer_gpu)?;
             self.active_provider = prov;
             self.caformer = Some(tagger);
         }
@@ -249,7 +278,22 @@ impl AiRuntime {
         Ok(Some(vec))
     }
 
-    /// Runs ONLY the currently selected SigLIP 2 preset (skipping CAFormer and PP-OCR)
+    /// Runs ONLY the currently selected Art/Booru Tagger preset (skipping PP-OCR and SigLIP 2)
+    /// for fast 1-click re-tagging when switching tagger presets.
+    pub fn analyze_tagger_only(
+        &mut self,
+        img: &DynamicImage,
+    ) -> Result<Option<(ModelId, CaformerOutput)>> {
+        self.last_used = Instant::now();
+        let model = self.tagger_model;
+        let Some(tagger) = self.ensure_tagger()? else {
+            return Ok(None);
+        };
+        let out = tagger.predict(img)?;
+        Ok(Some((model, out)))
+    }
+
+    /// Runs ONLY the currently selected SigLIP 2 preset (skipping Art Tagger and PP-OCR)
     /// for fast 1-click semantic & meme/custom tag re-indexing when switching presets or custom_tags.txt.
     pub fn analyze_semantic_only(
         &mut self,
@@ -268,6 +312,7 @@ impl AiRuntime {
     pub fn analyze_image(&mut self, img: &DynamicImage) -> Result<ImageAiAnalysis> {
         self.last_used = Instant::now();
         let mut rating = "general".to_string();
+        let mut tagger_model_id = None;
         let mut caformer_tags = Vec::new();
         let mut siglip_tags = Vec::new();
         let mut semantic_model_id = None;
@@ -275,10 +320,12 @@ impl AiRuntime {
         let mut ocr_lines = Vec::new();
         let mut known_ocr_alnum_chars: Option<usize> = None;
 
-        if let Some(caformer) = self.ensure_caformer()? {
-            let out = caformer.predict(img)?;
+        let active_tagger = self.tagger_model;
+        if let Some(tagger) = self.ensure_tagger()? {
+            let out = tagger.predict(img)?;
             rating = out.rating;
             caformer_tags = out.tags;
+            tagger_model_id = Some(active_tagger.as_str().to_string());
         }
 
         // Run PP-OCR before SigLIP 2 so UI/text-dependent concepts (`4chan_screenshot`, `discord_screenshot`, etc.)
@@ -302,6 +349,7 @@ impl AiRuntime {
 
         Ok(ImageAiAnalysis {
             rating,
+            tagger_model_id,
             caformer_tags,
             siglip_tags,
             semantic_model_id,

@@ -554,7 +554,7 @@ pub fn reclassify_auto_tags_for_image(
                 END
          END
          WHERE image_id = ?5
-           AND source IN ('caformer', 'siglip2')
+           AND source NOT IN ('manual', 'ocr')
            AND status IN ('searchable_suggestion', 'uncertain_idea', 'hidden')",
         params![
             round4(clean.general_active),
@@ -584,7 +584,7 @@ pub fn reclassify_auto_tags(conn: &Connection, t: &TagThresholds) -> Result<usiz
                 "SELECT DISTINCT it.image_id
                  FROM image_tags it
                  JOIN tags tg ON tg.id = it.tag_id
-                 WHERE it.source IN ('caformer', 'siglip2')
+                 WHERE it.source NOT IN ('manual', 'ocr')
                    AND it.status IN ('searchable_suggestion', 'uncertain_idea', 'hidden')
                    AND it.status != (
                        CASE
@@ -627,7 +627,7 @@ pub fn reclassify_auto_tags(conn: &Connection, t: &TagThresholds) -> Result<usiz
                         ELSE 'hidden'
                     END
              END
-             WHERE source IN ('caformer', 'siglip2')
+             WHERE source NOT IN ('manual', 'ocr')
                AND status IN ('searchable_suggestion', 'uncertain_idea', 'hidden')",
             params![ga, gu, ca, cu],
         )?;

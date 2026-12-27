@@ -182,12 +182,16 @@ export const api = {
 
   // AI Models
   getModelsOverview: () => invoke<ModelsOverviewDto>("get_models_overview"),
+  setActiveTaggerModel: (modelId: string) =>
+    invoke<ModelsOverviewDto>("set_active_tagger_model", { modelId }),
   setActiveSemanticModel: (modelId: string) =>
     invoke<ModelsOverviewDto>("set_active_semantic_model", { modelId }),
   setCustomModelsDir: (path: string) =>
     invoke<ModelsOverviewDto>("set_custom_models_dir", { path }),
   downloadAiModel: (modelId: string) =>
     invoke<ModelsOverviewDto>("download_ai_model", { modelId }),
+  reindexTaggerTags: (forceAll = false) =>
+    invoke<number>("reindex_tagger_tags", { forceAll }),
   reindexSemanticEmbeddings: (forceAll = false) =>
     invoke<number>("reindex_semantic_embeddings", { forceAll }),
   unloadVramModels: () => invoke<void>("unload_vram_models"),

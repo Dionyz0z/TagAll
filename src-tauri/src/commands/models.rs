@@ -1,7 +1,7 @@
 use crate::ai::{
     concepts::count_ocr_alnum_chars,
     model_manager::{download_model_bundle, list_models_status, ModelId, ModelInfoDto},
-    worker::persist_semantic_only,
+    worker::{persist_semantic_only, persist_tagger_only},
 };
 use crate::db::{prune_orphan_tags, set_setting};
 use crate::state::SharedState;
@@ -17,8 +17,10 @@ use tauri::{AppHandle, Emitter, State};
 pub struct ModelsOverviewDto {
     pub models_root: String,
     pub active_provider: String,
+    pub active_tagger_model: String,
     pub active_semantic_model: String,
     pub total_images: i64,
+    pub indexed_for_active_tagger: i64,
     pub indexed_for_active_model: i64,
     pub models: Vec<ModelInfoDto>,
 }
@@ -32,11 +34,12 @@ pub struct SemanticReindexProgress {
 }
 
 fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, String> {
-    let (root, provider, active_sem) = {
+    let (root, provider, active_tagger, active_sem) = {
         let ai = state.ai.lock();
         (
             ai.models_root().to_path_buf(),
             ai.active_provider().to_string(),
+            ai.tagger_model(),
             ai.semantic_model(),
         )
     };
@@ -61,8 +64,28 @@ fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, Strin
                 }
             }
         }
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT tagger_model_id, COUNT(*)
+             FROM images
+             WHERE tagger_model_id != ''
+             GROUP BY tagger_model_id",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            }) {
+                for row in rows.flatten() {
+                    map.insert(row.0, row.1);
+                }
+            }
+        }
         (total, map)
     };
+
+    let active_tagger_str = active_tagger.as_str().to_string();
+    let indexed_for_active_tagger = indexed_by_model
+        .get(&active_tagger_str)
+        .copied()
+        .unwrap_or(0);
 
     let active_sem_str = active_sem.as_str().to_string();
     let indexed_for_active_model = indexed_by_model
@@ -74,8 +97,10 @@ fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, Strin
     Ok(ModelsOverviewDto {
         models_root: root.to_string_lossy().to_string(),
         active_provider: provider,
+        active_tagger_model: active_tagger_str,
         active_semantic_model: active_sem_str,
         total_images,
+        indexed_for_active_tagger,
         indexed_for_active_model,
         models,
     })
@@ -83,6 +108,31 @@ fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, Strin
 
 #[tauri::command]
 pub fn get_models_overview(state: State<'_, Arc<SharedState>>) -> Result<ModelsOverviewDto, String> {
+    build_models_overview(&state)
+}
+
+#[tauri::command]
+pub fn set_active_tagger_model(
+    state: State<'_, Arc<SharedState>>,
+    model_id: String,
+) -> Result<ModelsOverviewDto, String> {
+    let model = ModelId::from_id(&model_id).map_err(|e| e.to_string())?;
+    if !model.is_tagger() {
+        return Err(format!("{model_id} is not an Art/Booru tagger model"));
+    }
+
+    {
+        let conn = state.db.lock();
+        set_setting(&conn, "tagger_model_id", model.as_str()).map_err(|e| e.to_string())?;
+    }
+    {
+        let mut ai = state.ai.lock();
+        ai.set_tagger_model(model);
+    }
+    if state.has_any_installed_model() {
+        state.worker_wake.notify_one();
+    }
+
     build_models_overview(&state)
 }
 
@@ -151,7 +201,13 @@ pub async fn download_ai_model(
     .await
     .map_err(|e| e.to_string())?;
 
-    if model.is_semantic() {
+    if model.is_tagger() {
+        {
+            let conn = state.db.lock();
+            let _ = set_setting(&conn, "tagger_model_id", model.as_str());
+        }
+        state.ai.lock().set_tagger_model(model);
+    } else if model.is_semantic() {
         {
             let conn = state.db.lock();
             let _ = set_setting(&conn, "semantic_model_id", model.as_str());
@@ -163,6 +219,106 @@ pub async fn download_ai_model(
 
     state.worker_wake.notify_one();
     build_models_overview(&state)
+}
+
+#[tauri::command]
+pub async fn reindex_tagger_tags(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+    force_all: bool,
+) -> Result<usize, String> {
+    let (active_tagger, root) = {
+        let ai = state.ai.lock();
+        (ai.tagger_model(), ai.models_root().to_path_buf())
+    };
+    if !active_tagger.is_installed(&root) {
+        return Err(format!(
+            "{} is not downloaded yet. Please download it first.",
+            active_tagger.display_name()
+        ));
+    }
+
+    let model_id_str = active_tagger.as_str().to_string();
+    let targets: Vec<(i64, String)> = {
+        let conn = state.db.lock();
+        let sql = if force_all {
+            "SELECT id, file_path FROM images ORDER BY id ASC"
+        } else {
+            "SELECT id, file_path FROM images WHERE tagger_model_id != ?1 ORDER BY id ASC"
+        };
+        let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let mapped = if force_all {
+            stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect()
+        } else {
+            stmt.query_map(params![model_id_str], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect()
+        };
+        mapped
+    };
+
+    let total = targets.len();
+    let _ = app.emit(
+        "models://tagger-reindex-progress",
+        SemanticReindexProgress {
+            model_id: model_id_str.clone(),
+            processed: 0,
+            total,
+        },
+    );
+    if total == 0 {
+        return Ok(0);
+    }
+
+    let st = Arc::clone(&state);
+    let app_h = app.clone();
+    let mid_for_worker = model_id_str.clone();
+
+    let updated = tokio::task::spawn_blocking(move || -> Result<usize, String> {
+        let mut done = 0usize;
+        for (idx, (image_id, fpath)) in targets.iter().enumerate() {
+            let p = Path::new(fpath);
+            if p.is_file() {
+                if let Ok(img) = crate::indexer::media::decode_image_forgiving(p) {
+                    let tag_res = {
+                        let mut ai = st.ai.lock();
+                        ai.analyze_tagger_only(&img)
+                    };
+                    if let Ok(Some((run_model, out))) = tag_res {
+                        {
+                            let conn = st.db.lock();
+                            let _ = persist_tagger_only(&conn, *image_id, run_model, &out);
+                        }
+                        done += 1;
+                    }
+                }
+            }
+            let _ = app_h.emit(
+                "models://tagger-reindex-progress",
+                SemanticReindexProgress {
+                    model_id: mid_for_worker.clone(),
+                    processed: idx + 1,
+                    total,
+                },
+            );
+        }
+        {
+            let conn = st.db.lock();
+            let _ = prune_orphan_tags(&conn);
+        }
+        let _ = app_h.emit("tagging://image-updated", 0i64);
+        Ok(done)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    Ok(updated)
 }
 
 #[tauri::command]

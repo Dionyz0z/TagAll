@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Sliders,
   Sparkles,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
@@ -89,6 +90,8 @@ interface SettingsModalProps {
   onTagRulesSaved: (res: TagRulesSaveResponse) => void;
   onClose: () => void;
   onDownloadModel: (modelId: string) => void;
+  onSelectTaggerModel: (modelId: string) => Promise<void>;
+  onTaggerReindexed: (count: number) => void;
   onSelectSemanticModel: (modelId: string) => Promise<void>;
   onSemanticReindexed: (count: number) => void;
   onChangeModelsDir: (newPath: string) => void;
@@ -120,6 +123,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTagRulesSaved,
   onClose,
   onDownloadModel,
+  onSelectTaggerModel,
+  onTaggerReindexed,
   onSelectSemanticModel,
   onSemanticReindexed,
   onChangeModelsDir,
@@ -150,6 +155,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [draftCustomText, setDraftCustomText] = useState("");
   const [savingCustom, setSavingCustom] = useState(false);
 
+  const [reindexingTagger, setReindexingTagger] = useState(false);
+  const [taggerReindexProgress, setTaggerReindexProgress] =
+    useState<SemanticReindexProgress | null>(null);
+
   const [reindexingSemantic, setReindexingSemantic] = useState(false);
   const [reindexProgress, setReindexProgress] =
     useState<SemanticReindexProgress | null>(null);
@@ -177,14 +186,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!open) return;
-    const unlistenPromise = listen<SemanticReindexProgress>(
+    const unlistenSem = listen<SemanticReindexProgress>(
       "models://reindex-progress",
       (ev) => {
         setReindexProgress(ev.payload);
       }
     );
+    const unlistenTag = listen<SemanticReindexProgress>(
+      "models://tagger-reindex-progress",
+      (ev) => {
+        setTaggerReindexProgress(ev.payload);
+      }
+    );
     return () => {
-      unlistenPromise.then((un) => un());
+      unlistenSem.then((un) => un());
+      unlistenTag.then((un) => un());
     };
   }, [open]);
 
@@ -232,6 +248,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     });
     if (typeof selected === "string" && selected.trim()) {
       onChangeModelsDir(selected);
+    }
+  };
+
+  const handleRunTaggerReindex = async (forceAll: boolean) => {
+    if (reindexingTagger) return;
+    setReindexingTagger(true);
+    setTaggerReindexProgress(null);
+    try {
+      const updated = await api.reindexTaggerTags(forceAll);
+      onTaggerReindexed(updated);
+    } catch (err) {
+      onToast(t("toast.error", { error: String(err) }));
+    } finally {
+      setReindexingTagger(false);
+      setTaggerReindexProgress(null);
     }
   };
 
@@ -303,8 +334,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     return t(key) !== key ? t(key) : m.description;
   };
 
+  const taggerModels =
+    overview?.models.filter((m) => m.role === "tagger") ?? [];
+  const activeTaggerObj = taggerModels.find(
+    (m) => m.id === overview?.activeTaggerModel
+  );
+  const missingForActiveTagger = overview
+    ? Math.max(0, overview.totalImages - overview.indexedForActiveTagger)
+    : 0;
+
   const coreModels =
-    overview?.models.filter((m) => m.role !== "semantic") ?? [];
+    overview?.models.filter((m) => m.role === "ocr") ?? [];
   const semanticModels =
     overview?.models.filter((m) => m.role === "semantic") ?? [];
   const activeSemanticObj = semanticModels.find(
@@ -612,7 +652,327 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
-                {/* Section 1: Core Art Tagger & OCR */}
+                {/* Section 1: Refern-style Art & Booru Tagger Preset Table (Best-First 1..4) */}
+                <div className="space-y-2.5">
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-zinc-300 flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-indigo-400" />
+                      <span>{t("settings.taggerSectionTitle")}</span>
+                    </div>
+                    <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                      {t("settings.taggerSectionDesc")}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl bg-[#111113] border border-white/[0.07] overflow-hidden divide-y divide-white/[0.05]">
+                    {/* Table Header */}
+                    <div className="px-4 py-2 grid grid-cols-[minmax(0,1fr)_136px_104px_112px] items-center gap-3 text-[10px] font-mono uppercase tracking-wider text-zinc-500 bg-white/[0.02]">
+                      <span>{t("settings.colBestFirst")}</span>
+                      <span>{t("settings.colIfPicked")}</span>
+                      <span className="text-right">
+                        {t("settings.colMemory")}
+                      </span>
+                      <span className="text-right" />
+                    </div>
+
+                    {/* Tagger Preset Rows */}
+                    {taggerModels.map((m, idx) => {
+                      const isActive = m.id === overview.activeTaggerModel;
+                      const isDownloading = downloadingId === m.id;
+                      const p =
+                        isDownloading && progress?.modelId === m.id
+                          ? progress
+                          : null;
+                      const missingCount = Math.max(
+                        0,
+                        overview.totalImages - m.indexedCount
+                      );
+
+                      return (
+                        <div
+                          key={m.id}
+                          onClick={() => {
+                            if (
+                              m.installed &&
+                              !isActive &&
+                              !reindexingTagger
+                            ) {
+                              onSelectTaggerModel(m.id);
+                            }
+                          }}
+                          className={`px-4 py-3 transition-colors ${
+                            isActive
+                              ? "bg-indigo-500/[0.11]"
+                              : m.installed
+                              ? "hover:bg-white/[0.03] cursor-pointer"
+                              : "bg-transparent"
+                          }`}
+                        >
+                          <div className="grid grid-cols-[minmax(0,1fr)_136px_104px_112px] items-center gap-3">
+                            {/* Column 1: Rank + Indicator + Name & Subtitle */}
+                            <div className="min-w-0 flex items-start gap-2.5">
+                              <div className="flex items-center gap-1.5 pt-0.5 shrink-0 font-mono text-[11px] text-zinc-500">
+                                <span>{idx + 1}</span>
+                                <span
+                                  className={`inline-block w-2.5 h-2.5 rounded-[2px] border ${
+                                    isActive
+                                      ? "bg-indigo-400 border-indigo-300 shadow-[0_0_8px_rgba(129,140,248,0.65)]"
+                                      : m.installed
+                                      ? "border-zinc-500 bg-transparent"
+                                      : "border-zinc-700 bg-transparent"
+                                  }`}
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span
+                                    className={`text-xs font-semibold ${
+                                      isActive
+                                        ? "text-indigo-200"
+                                        : "text-zinc-100"
+                                    }`}
+                                  >
+                                    {modelLabel(m)}
+                                  </span>
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.05] text-zinc-400 font-mono">
+                                    {t("settings.diskBadge", {
+                                      size: formatApproxSize(m.approxSizeMb),
+                                    })}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-zinc-400 leading-relaxed mt-0.5">
+                                  {modelDesc(m)}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Column 2: IF PICKED */}
+                            <div className="text-[11px] font-medium">
+                              {isActive ? (
+                                missingCount > 0 ? (
+                                  <span className="text-amber-300">
+                                    {t("settings.inUseMissing", {
+                                      count: missingCount,
+                                    })}
+                                  </span>
+                                ) : (
+                                  <span className="text-indigo-300">
+                                    {t("settings.inUse")}
+                                  </span>
+                                )
+                              ) : overview.totalImages === 0 ? (
+                                <span className="text-zinc-500">—</span>
+                              ) : missingCount > 0 ? (
+                                <span className="text-amber-300/90">
+                                  {t("settings.redoesUpTo", {
+                                    count: missingCount,
+                                  })}
+                                </span>
+                              ) : (
+                                <span className="text-emerald-300/90">
+                                  {t("settings.taggedCount", {
+                                    count: m.indexedCount,
+                                  })}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Column 3: MEMORY */}
+                            <div className="text-right font-mono text-[11px] text-zinc-300">
+                              {m.vramHint}
+                            </div>
+
+                            {/* Column 4: Download / Use / Active */}
+                            <div
+                              className="flex justify-end"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {!m.installed ? (
+                                <button
+                                  type="button"
+                                  disabled={downloadingId !== null}
+                                  onClick={() => onDownloadModel(m.id)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-medium cursor-pointer"
+                                >
+                                  {isDownloading ? (
+                                    <>
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                      <span>
+                                        {t("settings.modelsDownloading")}
+                                      </span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Download className="w-3 h-3" />
+                                      <span>
+                                        {t("settings.modelsDownload")}
+                                      </span>
+                                    </>
+                                  )}
+                                </button>
+                              ) : isActive ? (
+                                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-indigo-500/20 border border-indigo-400/30 text-indigo-200 text-[11px] font-medium">
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  {t("settings.activePreset")}
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  disabled={reindexingTagger}
+                                  onClick={() => onSelectTaggerModel(m.id)}
+                                  className="px-2.5 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.13] disabled:opacity-40 text-zinc-200 text-[11px] font-medium cursor-pointer"
+                                >
+                                  {t("settings.usePreset")}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          {isDownloading && (
+                            <div className="pt-2 space-y-1">
+                              <div className="flex justify-between text-[10px] text-zinc-400 font-mono">
+                                <span>
+                                  {p?.fileName ||
+                                    t("settings.modelsConnecting")}
+                                </span>
+                                <span>
+                                  {p && p.totalBytes > 0
+                                    ? `${formatBytes(
+                                        p.downloadedBytes
+                                      )} / ${formatBytes(
+                                        p.totalBytes
+                                      )} (${Math.round(p.percent)}%)`
+                                    : p
+                                    ? formatBytes(p.downloadedBytes)
+                                    : ""}
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 bg-black/50 rounded-full overflow-hidden">
+                                <div
+                                  style={{
+                                    width: `${Math.min(100, p?.percent || 5)}%`,
+                                  }}
+                                  className="h-full bg-indigo-500 transition-all duration-150"
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* Footer: Fast 1-Click Tagger-Only Re-tagger */}
+                    <div className="px-3.5 py-2.5 bg-white/[0.015] space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] text-zinc-400">
+                          {activeTaggerObj
+                            ? t("settings.taggerIndexSummary", {
+                                name: modelLabel(activeTaggerObj),
+                                indexed: overview.indexedForActiveTagger,
+                                total: overview.totalImages,
+                              })
+                            : t("settings.taggerVramLegend")}
+                        </span>
+
+                        {activeTaggerObj?.installed &&
+                          overview.totalImages > 0 && (
+                            <div className="flex items-center gap-1.5">
+                              {missingForActiveTagger > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={reindexingTagger}
+                                  onClick={() => handleRunTaggerReindex(false)}
+                                  className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-45 text-white text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <RefreshCw
+                                    className={`w-3 h-3 ${
+                                      reindexingTagger ? "animate-spin" : ""
+                                    }`}
+                                  />
+                                  <span>
+                                    {t("settings.tagMissingBtn", {
+                                      count: missingForActiveTagger,
+                                    })}
+                                  </span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={reindexingTagger}
+                                onClick={() => handleRunTaggerReindex(true)}
+                                className="px-2.5 py-1 rounded-md bg-white/[0.07] hover:bg-white/[0.13] disabled:opacity-45 text-zinc-200 text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <RefreshCw
+                                  className={`w-3 h-3 ${
+                                    reindexingTagger ? "animate-spin" : ""
+                                  }`}
+                                />
+                                <span>
+                                  {t("settings.retagAllBtn", {
+                                    count: overview.totalImages,
+                                  })}
+                                </span>
+                              </button>
+                            </div>
+                          )}
+                      </div>
+
+                      {reindexingTagger && (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[10px] text-indigo-300 font-mono">
+                            <span>
+                              {t("settings.retaggingProgress", {
+                                name: activeTaggerObj
+                                  ? modelLabel(activeTaggerObj)
+                                  : overview.activeTaggerModel,
+                                processed:
+                                  taggerReindexProgress?.processed ?? 0,
+                                total:
+                                  taggerReindexProgress?.total ??
+                                  overview.totalImages,
+                              })}
+                            </span>
+                            <span>
+                              {taggerReindexProgress &&
+                              taggerReindexProgress.total > 0
+                                ? `${Math.round(
+                                    (taggerReindexProgress.processed /
+                                      taggerReindexProgress.total) *
+                                      100
+                                  )}%`
+                                : ""}
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 bg-black/50 rounded-full overflow-hidden">
+                            <div
+                              style={{
+                                width: `${
+                                  taggerReindexProgress &&
+                                  taggerReindexProgress.total > 0
+                                    ? Math.min(
+                                        100,
+                                        (taggerReindexProgress.processed /
+                                          taggerReindexProgress.total) *
+                                          100
+                                      )
+                                    : 5
+                                }%`,
+                              }}
+                              className="h-full bg-indigo-400 transition-all duration-150"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="text-[10px] text-zinc-500 font-mono">
+                        {t("settings.taggerVramLegend")}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 2: OCR Engine (PP-OCRv6s) */}
                 <div className="space-y-2">
                   <div className="text-xs font-semibold uppercase tracking-wider text-zinc-400">
                     {t("settings.coreModelsTitle")}

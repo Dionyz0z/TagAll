@@ -8,6 +8,9 @@ use tokio::io::AsyncWriteExt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelId {
+    PixaiTaggerV1,
+    CamieTaggerV2,
+    WdEva02LargeV3,
     CaformerB36,
     PpOcrV6s,
     Siglip2Giant,
@@ -18,9 +21,12 @@ pub enum ModelId {
 }
 
 impl ModelId {
-    /// Core models + all 5 SigLIP 2 semantic presets (ordered Best-First for semantic presets)
-    pub fn all() -> [ModelId; 7] {
+    /// All 4 Booru/Art Tagger presets (Best-First) + PP-OCRv6s + all 5 SigLIP 2 semantic presets (Best-First)
+    pub fn all() -> [ModelId; 10] {
         [
+            ModelId::PixaiTaggerV1,
+            ModelId::CamieTaggerV2,
+            ModelId::WdEva02LargeV3,
             ModelId::CaformerB36,
             ModelId::PpOcrV6s,
             ModelId::Siglip2Giant,
@@ -28,6 +34,15 @@ impl ModelId {
             ModelId::Siglip2So400m,
             ModelId::Siglip2Large,
             ModelId::Siglip2Base,
+        ]
+    }
+
+    pub fn tagger_presets() -> [ModelId; 4] {
+        [
+            ModelId::PixaiTaggerV1,
+            ModelId::CamieTaggerV2,
+            ModelId::WdEva02LargeV3,
+            ModelId::CaformerB36,
         ]
     }
 
@@ -39,6 +54,16 @@ impl ModelId {
             ModelId::Siglip2Large,
             ModelId::Siglip2Base,
         ]
+    }
+
+    pub fn is_tagger(&self) -> bool {
+        matches!(
+            self,
+            ModelId::PixaiTaggerV1
+                | ModelId::CamieTaggerV2
+                | ModelId::WdEva02LargeV3
+                | ModelId::CaformerB36
+        )
     }
 
     pub fn is_semantic(&self) -> bool {
@@ -53,15 +78,30 @@ impl ModelId {
     }
 
     pub fn role(&self) -> &'static str {
+        if self.is_tagger() {
+            "tagger"
+        } else if *self == ModelId::PpOcrV6s {
+            "ocr"
+        } else {
+            "semantic"
+        }
+    }
+
+    pub fn tagger_source_label(&self) -> &'static str {
         match self {
-            ModelId::CaformerB36 => "tagger",
-            ModelId::PpOcrV6s => "ocr",
-            _ => "semantic",
+            ModelId::CaformerB36 => "caformer",
+            ModelId::CamieTaggerV2 => "camie_v2",
+            ModelId::PixaiTaggerV1 => "pixai_v1",
+            ModelId::WdEva02LargeV3 => "wd_eva02_v3",
+            _ => "caformer",
         }
     }
 
     pub fn as_str(&self) -> &'static str {
         match self {
+            ModelId::PixaiTaggerV1 => "pixai_v1",
+            ModelId::CamieTaggerV2 => "camie_v2",
+            ModelId::WdEva02LargeV3 => "wd_eva02_v3",
             ModelId::CaformerB36 => "caformer_b36",
             ModelId::PpOcrV6s => "pp_ocrv6s",
             ModelId::Siglip2Giant => "siglip2_giant",
@@ -74,6 +114,9 @@ impl ModelId {
 
     pub fn from_id(s: &str) -> Result<Self> {
         match s {
+            "pixai_v1" => Ok(ModelId::PixaiTaggerV1),
+            "camie_v2" => Ok(ModelId::CamieTaggerV2),
+            "wd_eva02_v3" => Ok(ModelId::WdEva02LargeV3),
             "caformer_b36" => Ok(ModelId::CaformerB36),
             "pp_ocrv6s" => Ok(ModelId::PpOcrV6s),
             "siglip2_giant" => Ok(ModelId::Siglip2Giant),
@@ -91,7 +134,10 @@ impl ModelId {
 
     pub fn display_name(&self) -> &'static str {
         match self {
-            ModelId::CaformerB36 => "CAFormer B36 (Art & Anime/NSFW Tagger)",
+            ModelId::PixaiTaggerV1 => "PixAI Tagger v1.0, 1008 px",
+            ModelId::CamieTaggerV2 => "Camie Tagger v2",
+            ModelId::WdEva02LargeV3 => "WD EVA02-Large v3",
+            ModelId::CaformerB36 => "CAFormer B36",
             ModelId::PpOcrV6s => "PP-OCRv6s / Latin (Text Recognition & Memes)",
             ModelId::Siglip2Giant => "SigLIP 2 Giant",
             ModelId::Siglip2So400m512 => "SigLIP 2 So400m, 512 px",
@@ -103,8 +149,17 @@ impl ModelId {
 
     pub fn description(&self) -> &'static str {
         match self {
+            ModelId::PixaiTaggerV1 => {
+                "Highest detail & character/IP accuracy · 30,877 tags (incl. styles) · 1008 px"
+            }
+            ModelId::CamieTaggerV2 => {
+                "Largest vocabulary · 70,527 Danbooru tags (rare characters, artists, series) · 512 px"
+            }
+            ModelId::WdEva02LargeV3 => {
+                "SmilingWolf gold-standard clean precision · 10,861 curated tags · 448 px"
+            }
             ModelId::CaformerB36 => {
-                "12,476 Danbooru v4 tags in snake_case (characters, outfits, traits, NSFW rating)."
+                "Fastest & lightest preset (default) · 12,476 Danbooru v4 tags · 384 px"
             }
             ModelId::PpOcrV6s => {
                 "Reads text inside memes, comics, speech bubbles, and UI screenshots across 50 languages."
@@ -129,7 +184,10 @@ impl ModelId {
 
     pub fn approx_size_mb(&self) -> u32 {
         match self {
-            ModelId::CaformerB36 => 270,
+            ModelId::PixaiTaggerV1 => 946,
+            ModelId::CamieTaggerV2 => 789,
+            ModelId::WdEva02LargeV3 => 1215,
+            ModelId::CaformerB36 => 268,
             ModelId::PpOcrV6s => 25,
             ModelId::Siglip2Giant => 3750,
             ModelId::Siglip2So400m512 => 2280,
@@ -140,9 +198,12 @@ impl ModelId {
     }
 
     pub fn vram_hint(&self) -> &'static str {
-        // Real DirectML Windows DX12 loaded GPU VRAM (fp16 weights + vision & text encoders + DirectML execution workspaces)
+        // Real DirectML Windows DX12 loaded GPU VRAM (weights + DirectML execution workspaces)
         match self {
-            ModelId::CaformerB36 => "~1.1 GB",
+            ModelId::PixaiTaggerV1 => "~3.0 GB",
+            ModelId::CamieTaggerV2 => "~1.8 GB",
+            ModelId::WdEva02LargeV3 => "~2.1 GB",
+            ModelId::CaformerB36 => "~0.9 GB",
             ModelId::PpOcrV6s => "~0.4 GB",
             ModelId::Siglip2Giant => "~7.2 GB",
             ModelId::Siglip2So400m512 => "~5.0 GB",
@@ -174,6 +235,16 @@ impl ModelId {
         }
     }
 
+    pub fn model_image_size(&self) -> Option<u32> {
+        match self {
+            ModelId::PixaiTaggerV1 => Some(1008),
+            ModelId::CamieTaggerV2 => Some(512),
+            ModelId::WdEva02LargeV3 => Some(448),
+            ModelId::CaformerB36 => Some(384),
+            _ => self.siglip_image_size(),
+        }
+    }
+
     pub fn embedding_dim(&self) -> Option<usize> {
         match self {
             ModelId::Siglip2Giant => Some(1536),
@@ -186,10 +257,27 @@ impl ModelId {
 
     pub fn is_installed(&self, models_root: &Path) -> bool {
         let dir = models_root.join(self.folder_name());
+        if self.is_tagger() {
+            let has_onnx = onnx_weight_file_ready(&dir, "model_fp16.onnx")
+                || onnx_weight_file_ready(&dir, "model.onnx")
+                || onnx_weight_file_ready(&dir, "camie-tagger-v2.onnx");
+            let has_vocab = [
+                "selected_tags.csv",
+                "camie-tagger-v2-metadata.json",
+                "metadata.json",
+                "tags_v1.0.json",
+                "tags.json",
+            ]
+            .iter()
+            .any(|f| {
+                std::fs::metadata(dir.join(f))
+                    .map(|m| m.is_file() && m.len() > 0)
+                    .unwrap_or(false)
+            });
+            return has_onnx && has_vocab;
+        }
+
         match self {
-            ModelId::CaformerB36 => {
-                onnx_weight_file_ready(&dir, "model.onnx") && dir.join("selected_tags.csv").is_file()
-            }
             ModelId::PpOcrV6s => {
                 let has_dict = dir.join("rec.yml").is_file() || dir.join("dict.txt").is_file();
                 dir.join("det.onnx").is_file() && dir.join("rec.onnx").is_file() && has_dict
@@ -270,7 +358,7 @@ pub fn list_models_status(
                 approx_size_mb: m.approx_size_mb(),
                 vram_hint: m.vram_hint().to_string(),
                 embedding_dim: m.embedding_dim(),
-                image_size: m.siglip_image_size(),
+                image_size: m.model_image_size(),
                 installed: m.is_installed(models_root),
                 indexed_count,
                 local_dir: dir.to_string_lossy().to_string(),
@@ -299,7 +387,7 @@ async fn list_hf_repo_files(
     };
     let resp = client
         .get(&url)
-        .header("User-Agent", "TagAll-Desktop/0.1")
+        .header("User-Agent", "TagAll-Desktop/0.2")
         .send()
         .await?;
     if !resp.status().is_success() {
@@ -336,7 +424,7 @@ where
 
     let resp = client
         .get(&url)
-        .header("User-Agent", "TagAll-Desktop/0.1")
+        .header("User-Agent", "TagAll-Desktop/0.2")
         .send()
         .await
         .with_context(|| format!("Download failed: {url}"))?;
@@ -395,6 +483,44 @@ where
     Ok(())
 }
 
+async fn download_onnx_with_optional_data<F>(
+    client: &reqwest::Client,
+    id_str: &str,
+    repo: &str,
+    remote_onnx: &str,
+    local_onnx_name: &str,
+    repo_files: &[String],
+    target_dir: &Path,
+    on_progress: &mut F,
+) -> Result<()>
+where
+    F: FnMut(DownloadProgressEvent),
+{
+    download_hf_file(
+        client,
+        id_str,
+        repo,
+        remote_onnx,
+        &target_dir.join(local_onnx_name),
+        on_progress,
+    )
+    .await?;
+
+    let remote_data = format!("{remote_onnx}_data");
+    if repo_files.iter().any(|p| p == &remote_data) {
+        download_hf_file(
+            client,
+            id_str,
+            repo,
+            &remote_data,
+            &target_dir.join(format!("{local_onnx_name}_data")),
+            on_progress,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 async fn download_siglip2_repo<F>(
     client: &reqwest::Client,
     id_str: &str,
@@ -419,29 +545,17 @@ where
         .to_string_lossy()
         .to_string();
 
-    download_hf_file(
+    download_onnx_with_optional_data(
         client,
         id_str,
         repo,
         vision_remote,
-        &target_dir.join(&vision_local_name),
+        &vision_local_name,
+        &onnx_files,
+        target_dir,
         on_progress,
     )
     .await?;
-
-    // Companion .onnx_data external weights file (required for Giant vision_model_fp16.onnx_data)
-    let vision_data_remote = format!("{vision_remote}_data");
-    if onnx_files.iter().any(|f| f == &vision_data_remote) {
-        download_hf_file(
-            client,
-            id_str,
-            repo,
-            &vision_data_remote,
-            &target_dir.join(format!("{vision_local_name}_data")),
-            on_progress,
-        )
-        .await?;
-    }
 
     let text_remote = if onnx_files.iter().any(|f| f == "onnx/text_model_fp16.onnx") {
         "onnx/text_model_fp16.onnx"
@@ -454,28 +568,17 @@ where
         .to_string_lossy()
         .to_string();
 
-    download_hf_file(
+    download_onnx_with_optional_data(
         client,
         id_str,
         repo,
         text_remote,
-        &target_dir.join(&text_local_name),
+        &text_local_name,
+        &onnx_files,
+        target_dir,
         on_progress,
     )
     .await?;
-
-    let text_data_remote = format!("{text_remote}_data");
-    if onnx_files.iter().any(|f| f == &text_data_remote) {
-        download_hf_file(
-            client,
-            id_str,
-            repo,
-            &text_data_remote,
-            &target_dir.join(format!("{text_local_name}_data")),
-            on_progress,
-        )
-        .await?;
-    }
 
     download_hf_file(
         client,
@@ -517,33 +620,152 @@ where
     let id_str = model.as_str();
 
     match model {
+        ModelId::PixaiTaggerV1 => {
+            let repo = "Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8";
+            let root_files = list_hf_repo_files(&client, repo, None)
+                .await
+                .unwrap_or_default();
+
+            let onnx_remote = if root_files.is_empty()
+                || root_files.iter().any(|p| p == "model_fp16.onnx")
+            {
+                "model_fp16.onnx"
+            } else {
+                "model.onnx"
+            };
+            download_onnx_with_optional_data(
+                &client,
+                id_str,
+                repo,
+                onnx_remote,
+                onnx_remote,
+                &root_files,
+                &target_dir,
+                &mut on_progress,
+            )
+            .await?;
+
+            download_hf_file(
+                &client,
+                id_str,
+                repo,
+                "selected_tags.csv",
+                &target_dir.join("selected_tags.csv"),
+                &mut on_progress,
+            )
+            .await?;
+
+            if root_files.is_empty() || root_files.iter().any(|p| p == "preprocess.json") {
+                let _ = download_hf_file(
+                    &client,
+                    id_str,
+                    repo,
+                    "preprocess.json",
+                    &target_dir.join("preprocess.json"),
+                    &mut on_progress,
+                )
+                .await;
+            }
+        }
+
+        ModelId::CamieTaggerV2 => {
+            let repo = "Camais03/camie-tagger-v2";
+            let root_files = list_hf_repo_files(&client, repo, None)
+                .await
+                .unwrap_or_default();
+
+            let onnx_remote = if root_files.is_empty()
+                || root_files.iter().any(|p| p == "camie-tagger-v2.onnx")
+            {
+                "camie-tagger-v2.onnx"
+            } else if root_files
+                .iter()
+                .any(|p| p == "camie-tagger-v2-initial-only.onnx")
+            {
+                "camie-tagger-v2-initial-only.onnx"
+            } else {
+                "model.onnx"
+            };
+
+            download_onnx_with_optional_data(
+                &client,
+                id_str,
+                repo,
+                onnx_remote,
+                "camie-tagger-v2.onnx",
+                &root_files,
+                &target_dir,
+                &mut on_progress,
+            )
+            .await?;
+
+            let meta_remote = if root_files.is_empty()
+                || root_files
+                    .iter()
+                    .any(|p| p == "camie-tagger-v2-metadata.json")
+            {
+                "camie-tagger-v2-metadata.json"
+            } else {
+                "metadata.json"
+            };
+
+            download_hf_file(
+                &client,
+                id_str,
+                repo,
+                meta_remote,
+                &target_dir.join("camie-tagger-v2-metadata.json"),
+                &mut on_progress,
+            )
+            .await?;
+        }
+
+        ModelId::WdEva02LargeV3 => {
+            let repo = "SmilingWolf/wd-eva02-large-tagger-v3";
+            let root_files = list_hf_repo_files(&client, repo, None)
+                .await
+                .unwrap_or_default();
+
+            download_onnx_with_optional_data(
+                &client,
+                id_str,
+                repo,
+                "model.onnx",
+                "model.onnx",
+                &root_files,
+                &target_dir,
+                &mut on_progress,
+            )
+            .await?;
+
+            download_hf_file(
+                &client,
+                id_str,
+                repo,
+                "selected_tags.csv",
+                &target_dir.join("selected_tags.csv"),
+                &mut on_progress,
+            )
+            .await?;
+        }
+
         ModelId::CaformerB36 => {
             let repo = "TimeOfAnarchy/caformer-b36-dbv4-full-onnx-amp-fp16";
             let root_files = list_hf_repo_files(&client, repo, None)
                 .await
                 .unwrap_or_default();
 
-            download_hf_file(
+            download_onnx_with_optional_data(
                 &client,
                 id_str,
                 repo,
                 "model.onnx",
-                &target_dir.join("model.onnx"),
+                "model.onnx",
+                &root_files,
+                &target_dir,
                 &mut on_progress,
             )
             .await?;
-
-            if root_files.iter().any(|p| p == "model.onnx_data") {
-                download_hf_file(
-                    &client,
-                    id_str,
-                    repo,
-                    "model.onnx_data",
-                    &target_dir.join("model.onnx_data"),
-                    &mut on_progress,
-                )
-                .await?;
-            }
 
             download_hf_file(
                 &client,
@@ -681,7 +903,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_siglip2_presets_and_external_data_check() {
+    fn test_tagger_and_siglip2_presets_and_external_data_check() {
+        let tagger_presets = ModelId::tagger_presets();
+        assert_eq!(tagger_presets.len(), 4);
+        assert_eq!(tagger_presets[0], ModelId::PixaiTaggerV1);
+        assert_eq!(tagger_presets[0].model_image_size(), Some(1008));
+        assert_eq!(tagger_presets[1], ModelId::CamieTaggerV2);
+        assert_eq!(tagger_presets[1].model_image_size(), Some(512));
+        assert_eq!(tagger_presets[2], ModelId::WdEva02LargeV3);
+        assert_eq!(tagger_presets[3], ModelId::CaformerB36);
+
         let presets = ModelId::semantic_presets();
         assert_eq!(presets.len(), 5);
         assert_eq!(presets[0], ModelId::Siglip2Giant);
@@ -696,5 +927,11 @@ mod tests {
         std::fs::write(giant_dir.join("text_model_fp16.onnx"), vec![0u8; 1024]).unwrap();
         std::fs::write(giant_dir.join("tokenizer.json"), b"{}").unwrap();
         assert!(!ModelId::Siglip2Giant.is_installed(tmp.path()));
+
+        let camie_dir = tmp.path().join("camie_v2");
+        std::fs::create_dir_all(&camie_dir).unwrap();
+        std::fs::write(camie_dir.join("camie-tagger-v2.onnx"), vec![0u8; 1024]).unwrap();
+        std::fs::write(camie_dir.join("camie-tagger-v2-metadata.json"), b"{}").unwrap();
+        assert!(!ModelId::CamieTaggerV2.is_installed(tmp.path()));
     }
 }

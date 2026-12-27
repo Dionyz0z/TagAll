@@ -55,6 +55,11 @@ impl SharedState {
             .filter(|p| p.exists());
         let active_models_dir = custom_models_dir.unwrap_or_else(|| default_models_dir.clone());
 
+        let active_tagger_model = get_setting(&conn, "tagger_model_id")?
+            .and_then(|s| ModelId::from_id(&s).ok())
+            .filter(|m| m.is_tagger())
+            .unwrap_or(ModelId::CaformerB36);
+
         let active_semantic_model = get_setting(&conn, "semantic_model_id")?
             .and_then(|s| ModelId::from_id(&s).ok())
             .filter(|m| m.is_semantic())
@@ -94,6 +99,7 @@ impl SharedState {
         let ai = AiRuntime::new(
             active_models_dir,
             concept_cache_dir,
+            active_tagger_model,
             active_semantic_model,
             custom_concepts_text,
             true,
@@ -118,16 +124,24 @@ impl SharedState {
         self.ai.lock().models_root().to_path_buf()
     }
 
+    pub fn active_tagger_model(&self) -> ModelId {
+        self.ai.lock().tagger_model()
+    }
+
     pub fn active_semantic_model(&self) -> ModelId {
         self.ai.lock().semantic_model()
     }
 
     pub fn has_any_installed_model(&self) -> bool {
-        let (root, sem) = {
+        let (root, tagger, sem) = {
             let ai = self.ai.lock();
-            (ai.models_root().to_path_buf(), ai.semantic_model())
+            (
+                ai.models_root().to_path_buf(),
+                ai.tagger_model(),
+                ai.semantic_model(),
+            )
         };
-        ModelId::CaformerB36.is_installed(&root)
+        tagger.is_installed(&root)
             || ModelId::PpOcrV6s.is_installed(&root)
             || sem.is_installed(&root)
     }

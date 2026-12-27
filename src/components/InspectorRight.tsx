@@ -121,6 +121,12 @@ function getCategoryBadgeClasses(
           fill: "",
           dot: "bg-amber-400",
         };
+      case "style":
+        return {
+          pill: "bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/35 text-cyan-100",
+          fill: "",
+          dot: "bg-cyan-400",
+        };
       case "rating":
         return {
           pill: "bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/35 text-rose-100",
@@ -155,6 +161,12 @@ function getCategoryBadgeClasses(
           pill: "bg-amber-500/[0.08] hover:bg-amber-500/[0.15] border border-amber-500/25 text-amber-100",
           fill: "bg-amber-400/[0.14]",
           dot: "bg-amber-400",
+        };
+      case "style":
+        return {
+          pill: "bg-cyan-500/[0.08] hover:bg-cyan-500/[0.15] border border-cyan-500/25 text-cyan-100",
+          fill: "bg-cyan-400/[0.14]",
+          dot: "bg-cyan-400",
         };
       case "rating":
         return {
@@ -196,6 +208,12 @@ function getCategoryBadgeClasses(
         pill: "bg-amber-500/[0.04] hover:bg-amber-500/[0.09] border border-amber-500/15 text-amber-300/80 hover:text-amber-200",
         fill: "bg-amber-400/[0.09]",
         dot: "bg-amber-400/80",
+      };
+    case "style":
+      return {
+        pill: "bg-cyan-500/[0.04] hover:bg-cyan-500/[0.09] border border-cyan-500/15 text-cyan-300/80 hover:text-cyan-200",
+        fill: "bg-cyan-400/[0.09]",
+        dot: "bg-cyan-400/80",
       };
     default:
       return {
@@ -527,6 +545,8 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
                             ? "bg-purple-400"
                             : s.category === "artist"
                             ? "bg-amber-400"
+                            : s.category === "style"
+                            ? "bg-cyan-400"
                             : s.category === "rating"
                             ? "bg-rose-400"
                             : s.category === "meta"

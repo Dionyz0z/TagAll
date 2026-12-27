@@ -1,4 +1,6 @@
-use crate::ai::{siglip2::ZeroShotPrediction, ImageAiAnalysis};
+use crate::ai::{
+    caformer::CaformerOutput, model_manager::ModelId, siglip2::ZeroShotPrediction, ImageAiAnalysis,
+};
 use crate::db::{
     classify_tag_status, ensure_tag, get_queue_stats, load_tag_rules, load_tag_thresholds,
     reclassify_auto_tags_for_image, sync_image_fts, vector_index::encode_f32_blob, QueueStats,
@@ -52,7 +54,13 @@ fn persist_analysis(
     let alias_map = tag_rules.parsed_aliases();
     let blacklist_set = tag_rules.parsed_blacklist();
 
-    // Save CAFormer B36 tags classified against configured live thresholds, aliases & blacklist
+    // Save active Art/Booru Tagger tags classified against configured live thresholds, aliases & blacklist
+    let tagger_mid_opt = analysis.tagger_model_id.as_deref();
+    let tagger_source = tagger_mid_opt
+        .and_then(|s| ModelId::from_id(s).ok())
+        .map(|m| m.tagger_source_label())
+        .unwrap_or("caformer");
+
     for pred in &analysis.caformer_tags {
         let Some(mapped_name) =
             TagRules::transform_prediction(&pred.name, &alias_map, &blacklist_set)
@@ -69,11 +77,11 @@ fn persist_analysis(
             let status = classify_tag_status(effective_cat, pred.confidence, &thresholds);
             conn.execute(
                 "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
-                 VALUES (?1, ?2, ?3, 'caformer', ?4)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(image_id, tag_id) DO UPDATE SET
                     source = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.source ELSE image_tags.source END,
                     confidence = MAX(image_tags.confidence, excluded.confidence)",
-                params![image_id, tag_id, status, pred.confidence as f64],
+                params![image_id, tag_id, status, tagger_source, pred.confidence as f64],
             )?;
         }
     }
@@ -150,11 +158,92 @@ fn persist_analysis(
     reclassify_auto_tags_for_image(conn, image_id, &thresholds)?;
 
     let full_ocr = full_ocr_lines.join("\n");
+    let tagger_mid_str = tagger_mid_opt.unwrap_or("");
     conn.execute(
         "UPDATE images
-         SET rating = ?1, ocr_full_text = ?2, tag_status = 'done', tag_error = '', tagged_at = CURRENT_TIMESTAMP
+         SET rating = ?1,
+             ocr_full_text = ?2,
+             tagger_model_id = ?3,
+             tag_status = 'done',
+             tag_error = '',
+             tagged_at = CURRENT_TIMESTAMP
+         WHERE id = ?4",
+        params![analysis.rating, full_ocr, tagger_mid_str, image_id],
+    )?;
+
+    sync_image_fts(conn, image_id)?;
+    Ok(())
+}
+
+/// Fast tagger-only persistence used when re-tagging images after switching Booru/Art Tagger presets
+/// without re-running PP-OCR or SigLIP 2 embeddings.
+pub fn persist_tagger_only(
+    conn: &Connection,
+    image_id: i64,
+    model: ModelId,
+    output: &CaformerOutput,
+) -> Result<()> {
+    let mut protected_tag_ids: HashSet<i64> = HashSet::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT tag_id FROM image_tags WHERE image_id = ?1 AND status IN ('confirmed', 'dismissed')",
+        )?;
+        let rows = stmt.query_map(params![image_id], |r| r.get::<_, i64>(0))?;
+        for r in rows.flatten() {
+            protected_tag_ids.insert(r);
+        }
+    }
+
+    conn.execute(
+        "DELETE FROM image_tags
+         WHERE image_id = ?1
+           AND source NOT IN ('manual', 'ocr', 'siglip2')
+           AND status NOT IN ('confirmed', 'dismissed')",
+        params![image_id],
+    )?;
+
+    let thresholds = load_tag_thresholds(conn);
+    let tag_rules = load_tag_rules(conn);
+    let alias_map = tag_rules.parsed_aliases();
+    let blacklist_set = tag_rules.parsed_blacklist();
+    let tagger_source = model.tagger_source_label();
+
+    for pred in &output.tags {
+        let Some(mapped_name) =
+            TagRules::transform_prediction(&pred.name, &alias_map, &blacklist_set)
+        else {
+            continue;
+        };
+        let effective_cat = if mapped_name != pred.name && pred.category == "meta" {
+            "general"
+        } else {
+            pred.category.as_str()
+        };
+        let tag_id = ensure_tag(conn, &mapped_name, effective_cat)?;
+        if !protected_tag_ids.contains(&tag_id) {
+            let status = classify_tag_status(effective_cat, pred.confidence, &thresholds);
+            conn.execute(
+                "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(image_id, tag_id) DO UPDATE SET
+                    source = CASE WHEN excluded.confidence > image_tags.confidence THEN excluded.source ELSE image_tags.source END,
+                    confidence = MAX(image_tags.confidence, excluded.confidence)",
+                params![image_id, tag_id, status, tagger_source, pred.confidence as f64],
+            )?;
+        }
+    }
+
+    reclassify_auto_tags_for_image(conn, image_id, &thresholds)?;
+
+    conn.execute(
+        "UPDATE images
+         SET rating = ?1,
+             tagger_model_id = ?2,
+             tag_status = 'done',
+             tag_error = '',
+             tagged_at = COALESCE(tagged_at, CURRENT_TIMESTAMP)
          WHERE id = ?3",
-        params![analysis.rating, full_ocr, image_id],
+        params![output.rating, model.as_str(), image_id],
     )?;
 
     sync_image_fts(conn, image_id)?;
@@ -388,4 +477,88 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::caformer::CaformerPrediction;
+    use crate::db::schema;
+
+    #[test]
+    fn test_persist_tagger_only_replaces_old_tagger_but_keeps_siglip_ocr_and_manual() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (id, path) VALUES (1, 'C:\\Test')", [])?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256, ocr_full_text, tagger_model_id, tag_status)
+             VALUES (1, 1, 'C:\\Test\\1.png', '1.png', '1.png', 'h1', 'hello world', 'caformer_b36', 'done')",
+            [],
+        )?;
+
+        let t_old = ensure_tag(&conn, "old_caformer_tag", "general")?;
+        let t_manual = ensure_tag(&conn, "my_favorite", "general")?;
+        let t_siglip = ensure_tag(&conn, "pepe_the_frog", "character")?;
+        let t_ocr = ensure_tag(&conn, "text", "general")?;
+
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence) VALUES (1, ?1, 'searchable_suggestion', 'caformer', 0.80)",
+            params![t_old],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence) VALUES (1, ?1, 'confirmed', 'manual', 1.0)",
+            params![t_manual],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence) VALUES (1, ?1, 'searchable_suggestion', 'siglip2', 0.88)",
+            params![t_siglip],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence) VALUES (1, ?1, 'searchable_suggestion', 'ocr', 0.85)",
+            params![t_ocr],
+        )?;
+
+        let out = CaformerOutput {
+            rating: "sensitive".to_string(),
+            tags: vec![
+                CaformerPrediction {
+                    name: "1girl".to_string(),
+                    category: "general".to_string(),
+                    confidence: 0.96,
+                },
+                CaformerPrediction {
+                    name: "watercolor_(medium)".to_string(),
+                    category: "style".to_string(),
+                    confidence: 0.72,
+                },
+            ],
+        };
+
+        persist_tagger_only(&conn, 1, ModelId::PixaiTaggerV1, &out)?;
+
+        let (rating, tagger_mid, ocr_txt): (String, String, String) = conn.query_row(
+            "SELECT rating, tagger_model_id, ocr_full_text FROM images WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(rating, "sensitive");
+        assert_eq!(tagger_mid, "pixai_v1");
+        assert_eq!(ocr_txt, "hello world");
+
+        let mut stmt = conn.prepare(
+            "SELECT t.name, it.source FROM image_tags it JOIN tags t ON t.id = it.tag_id WHERE it.image_id = 1 ORDER BY t.name",
+        )?;
+        let saved: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .flatten()
+            .collect();
+
+        assert!(saved.iter().all(|(n, _)| n != "old_caformer_tag"));
+        assert!(saved.contains(&("1girl".to_string(), "pixai_v1".to_string())));
+        assert!(saved.contains(&("watercolor_(medium)".to_string(), "pixai_v1".to_string())));
+        assert!(saved.contains(&("my_favorite".to_string(), "manual".to_string())));
+        assert!(saved.contains(&("pepe_the_frog".to_string(), "siglip2".to_string())));
+        assert!(saved.contains(&("text".to_string(), "ocr".to_string())));
+        Ok(())
+    }
 }

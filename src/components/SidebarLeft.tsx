@@ -153,6 +153,8 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
         return "bg-purple-400";
       case "artist":
         return "bg-amber-400";
+      case "style":
+        return "bg-cyan-400";
       case "rating":
         return "bg-rose-400";
       case "meta":

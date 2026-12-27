@@ -333,9 +333,11 @@ pub fn run() {
             commands::renamer::undo_batch_rename,
             commands::renamer::undo_single_image_rename,
             commands::models::get_models_overview,
+            commands::models::set_active_tagger_model,
             commands::models::set_active_semantic_model,
             commands::models::set_custom_models_dir,
             commands::models::download_ai_model,
+            commands::models::reindex_tagger_tags,
             commands::models::reindex_semantic_embeddings,
             commands::models::unload_vram_models,
         ])

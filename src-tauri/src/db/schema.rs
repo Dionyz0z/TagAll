@@ -41,6 +41,7 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
             source_name TEXT NOT NULL DEFAULT '',
             source_url TEXT NOT NULL DEFAULT '',
             ocr_full_text TEXT NOT NULL DEFAULT '',
+            tagger_model_id TEXT NOT NULL DEFAULT '',
             tag_status TEXT NOT NULL DEFAULT 'untagged',
             tag_error TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -229,6 +230,34 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS idx_image_embeddings_model ON image_embeddings(model_id);",
     )?;
 
+    // One-time migration: track which Booru/Art Tagger model produced each image's active tagger tags
+    let has_tagger_model_col: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(images)")?;
+        let cols: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .flatten()
+            .collect();
+        cols.iter().any(|c| c == "tagger_model_id")
+    };
+    if !has_tagger_model_col {
+        conn.execute_batch(
+            r#"
+            ALTER TABLE images ADD COLUMN tagger_model_id TEXT NOT NULL DEFAULT '';
+            UPDATE images
+            SET tagger_model_id = 'caformer_b36'
+            WHERE tagger_model_id = ''
+              AND EXISTS (
+                  SELECT 1 FROM image_tags it
+                  WHERE it.image_id = images.id AND it.source = 'caformer'
+              );
+            "#,
+        )?;
+    }
+
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_images_tagger_model ON images(tagger_model_id);",
+    )?;
+
     Ok(())
 }
 
@@ -285,6 +314,66 @@ mod tests {
         )?;
         assert_eq!(mid, "siglip2_base");
         assert_eq!(dim, 768);
+
+        let tagger_mid: String = conn.query_row(
+            "SELECT tagger_model_id FROM images WHERE id = 42",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(tagger_mid, "");
+        Ok(())
+    }
+
+    #[test]
+    fn test_legacy_caformer_tagger_model_id_backfill() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            r#"
+            CREATE TABLE folders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL UNIQUE,
+                auto_tag INTEGER NOT NULL DEFAULT 0,
+                auto_rename INTEGER NOT NULL DEFAULT 0,
+                rename_template TEXT NOT NULL DEFAULT '{id}_{tags}',
+                enabled INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE images (
+                id INTEGER PRIMARY KEY,
+                folder_id INTEGER NOT NULL,
+                file_path TEXT NOT NULL UNIQUE,
+                file_name TEXT NOT NULL,
+                original_name TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                rating TEXT NOT NULL DEFAULT 'general',
+                tag_status TEXT NOT NULL DEFAULT 'done',
+                tagged_at TEXT
+            );
+            CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, category TEXT NOT NULL DEFAULT 'general');
+            CREATE TABLE image_tags (
+                image_id INTEGER NOT NULL,
+                tag_id INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                source TEXT NOT NULL,
+                confidence REAL NOT NULL DEFAULT 1.0,
+                PRIMARY KEY (image_id, tag_id)
+            );
+            INSERT INTO folders (id, path) VALUES (1, 'C:\Art');
+            INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256, tagged_at)
+            VALUES (7, 1, 'C:\Art\a.png', 'a.png', 'a.png', 'h1', '2026-01-01');
+            INSERT INTO tags (id, name, category) VALUES (1, '1girl', 'general');
+            INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+            VALUES (7, 1, 'searchable_suggestion', 'caformer', 0.95);
+            "#,
+        )?;
+
+        init_schema(&conn)?;
+        let tagger_mid: String = conn.query_row(
+            "SELECT tagger_model_id FROM images WHERE id = 7",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(tagger_mid, "caformer_b36");
         Ok(())
     }
 }

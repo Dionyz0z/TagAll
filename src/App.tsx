@@ -1279,6 +1279,28 @@ export const App: React.FC = () => {
         }}
         onClose={() => setShowSettings(false)}
         onDownloadModel={handleDownloadModel}
+        onSelectTaggerModel={async (modelId) => {
+          try {
+            const updated = await api.setActiveTaggerModel(modelId);
+            setModelsOverview(updated);
+            const picked = updated.models.find((m) => m.id === modelId);
+            showToast(
+              t("settings.taggerPresetSwitched", {
+                name: picked?.name || modelId,
+              })
+            );
+          } catch (err) {
+            showToast(t("toast.error", { error: String(err) }));
+          }
+        }}
+        onTaggerReindexed={async (count) => {
+          await refreshSidebarMeta();
+          await runSearch();
+          if (activeImageId !== null) {
+            api.getImageDetails(activeImageId).then(setActiveDetail);
+          }
+          showToast(t("settings.retagDone", { count }));
+        }}
         onSelectSemanticModel={async (modelId) => {
           try {
             const updated = await api.setActiveSemanticModel(modelId);
