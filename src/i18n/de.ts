@@ -349,6 +349,7 @@ export const de: Record<string, string> = {
   "updater.portableHint": "Portable-Modus erkannt: Lade das neue portable .zip aus den GitHub Releases, damit nichts ins Windows-System installiert wird.",
   "updater.openPortableRelease": "Portable .zip herunterladen",
   "updater.checkError": "Update-Prüfung fehlgeschlagen: {error}",
+  "updater.installError": "Update-Installation fehlgeschlagen: {error}",
 
   // Tag Aliases, Blacklist & Sidebar Rename/Merge
   "settings.tagAliasesTitle": "Tag-Aliase & Umleitungen",

@@ -196,6 +196,30 @@ pub async fn download_ai_model(
     model_id: String,
 ) -> Result<ModelsOverviewDto, String> {
     let model = ModelId::from_id(&model_id).map_err(|e| e.to_string())?;
+    {
+        let mut active = state.active_downloads.lock();
+        if !active.insert(model) {
+            return Err(format!(
+                "{} is already being downloaded",
+                model.display_name()
+            ));
+        }
+    }
+
+    struct ActiveDownloadGuard {
+        state: Arc<SharedState>,
+        model: ModelId,
+    }
+    impl Drop for ActiveDownloadGuard {
+        fn drop(&mut self) {
+            self.state.active_downloads.lock().remove(&self.model);
+        }
+    }
+    let _dl_guard = ActiveDownloadGuard {
+        state: Arc::clone(&state),
+        model,
+    };
+
     let root = state.current_models_dir();
     let app_for_events = app.clone();
 

@@ -199,6 +199,8 @@ export interface BatchRenameResult {
   batchId: string;
   renamedCount: number;
   skippedCount: number;
+  failedCount: number;
+  firstError?: string | null;
   items: RenamePreviewItem[];
 }
 

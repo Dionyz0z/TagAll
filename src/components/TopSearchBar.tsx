@@ -86,6 +86,19 @@ export const TopSearchBar: React.FC<TopSearchBarProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (!savingView && !showViewMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopImmediatePropagation();
+        setSavingView(false);
+        setShowViewMenu(false);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [savingView, showViewMenu]);
+
+  useEffect(() => {
     const lastWord = query.split(/\s+/).pop() || "";
     if (
       semantic ||
@@ -274,7 +287,10 @@ export const TopSearchBar: React.FC<TopSearchBarProps> = ({
                 <button
                   key={s.name}
                   type="button"
-                  onMouseDown={() => handlePickSuggestion(s.name)}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    handlePickSuggestion(s.name);
+                  }}
                   className="w-full px-3 py-1.5 text-left text-xs flex items-center justify-between hover:bg-white/[0.06] text-zinc-200 cursor-pointer"
                 >
                   <span className="truncate font-mono flex items-center gap-2">

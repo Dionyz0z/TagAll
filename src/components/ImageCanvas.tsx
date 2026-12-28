@@ -44,6 +44,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
   const [grayscale, setGrayscale] = useState(false);
   const [checkerboard, setCheckerboard] = useState(false);
   const [showOcrOverlay, setShowOcrOverlay] = useState(false);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const dragStart = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
 
   useEffect(() => {
@@ -68,11 +69,17 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
     return () => window.removeEventListener("keydown", onKey);
   }, [onBackToGrid, onPrev, onNext, hasPrev, hasNext]);
 
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 12 : -12;
-    setZoom((z) => Math.min(400, Math.max(15, z + delta)));
-  };
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 12 : -12;
+      setZoom((z) => Math.min(400, Math.max(15, z + delta)));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
@@ -99,7 +106,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
 
   return (
     <div
-      onWheel={handleWheel}
+      ref={canvasRef}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
@@ -300,8 +307,8 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
         </span>
         <input
           type="range"
-          min={20}
-          max={300}
+          min={15}
+          max={400}
           value={zoom}
           onChange={(e) => setZoom(Number(e.target.value))}
           className="w-28 accent-zinc-200 cursor-pointer h-1"

@@ -11,6 +11,7 @@ use crate::indexer::watcher::FolderWatcher;
 use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
 use rusqlite::Connection;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{atomic::AtomicBool, Arc};
 use tokio::sync::{mpsc::UnboundedSender, Notify};
@@ -31,6 +32,7 @@ pub struct SharedState {
     pub worker_wake: Notify,
     pub worker_paused: AtomicBool,
     pub worker_busy: AtomicBool,
+    pub active_downloads: Mutex<HashSet<ModelId>>,
     pub app_data_dir: PathBuf,
     pub custom_tags_path: PathBuf,
     pub thumb_dir: PathBuf,
@@ -119,6 +121,7 @@ impl SharedState {
             worker_wake: Notify::new(),
             worker_paused: AtomicBool::new(false),
             worker_busy: AtomicBool::new(false),
+            active_downloads: Mutex::new(HashSet::new()),
             app_data_dir,
             custom_tags_path,
             thumb_dir,

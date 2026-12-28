@@ -1,5 +1,5 @@
 use crate::db::sync_image_fts;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -82,6 +82,8 @@ pub struct BatchRenameResult {
     pub batch_id: String,
     pub renamed_count: usize,
     pub skipped_count: usize,
+    pub failed_count: usize,
+    pub first_error: Option<String>,
     pub items: Vec<RenamePreviewItem>,
 }
 
@@ -514,6 +516,8 @@ pub fn execute_batch_rename(
     let batch_id = Uuid::new_v4().to_string();
     let mut renamed_count = 0usize;
     let mut skipped_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut first_error: Option<String> = None;
 
     for item in &previews {
         if item.unchanged {
@@ -529,18 +533,26 @@ pub fn execute_batch_rename(
 
         let is_case_only = paths_refer_to_same_entry(old_p, new_p);
         if !is_case_only && new_p.exists() {
-            return Err(anyhow!(
-                "Refusing to overwrite existing destination file: {}",
-                item.new_path
-            ));
+            failed_count += 1;
+            if first_error.is_none() {
+                first_error = Some(format!(
+                    "Refusing to overwrite existing destination file: {}",
+                    item.new_path
+                ));
+            }
+            continue;
         }
 
-        std::fs::rename(old_p, new_p).with_context(|| {
-            format!(
-                "Failed to rename file: {} -> {}",
-                item.old_path, item.new_path
-            )
-        })?;
+        if let Err(e) = std::fs::rename(old_p, new_p) {
+            failed_count += 1;
+            if first_error.is_none() {
+                first_error = Some(format!(
+                    "Failed to rename file {} -> {}: {e}",
+                    item.old_path, item.new_path
+                ));
+            }
+            continue;
+        }
 
         let db_res = (|| -> Result<()> {
             conn.execute_batch("SAVEPOINT sp_batch_rename_item")?;
@@ -573,15 +585,27 @@ pub fn execute_batch_rename(
 
         if let Err(db_err) = db_res {
             let _ = std::fs::rename(new_p, old_p);
-            return Err(db_err);
+            failed_count += 1;
+            if first_error.is_none() {
+                first_error = Some(db_err.to_string());
+            }
+            continue;
         }
         renamed_count += 1;
+    }
+
+    if renamed_count == 0 {
+        if let Some(err) = first_error {
+            return Err(anyhow!(err));
+        }
     }
 
     Ok(BatchRenameResult {
         batch_id,
         renamed_count,
         skipped_count,
+        failed_count,
+        first_error,
         items: previews,
     })
 }

@@ -168,25 +168,43 @@ pub fn clear_batch_ocr(
     image_ids: Vec<i64>,
 ) -> Result<usize, String> {
     let conn = state.db.lock();
-    let mut cleared = 0usize;
-    for image_id in image_ids {
-        conn.execute("DELETE FROM ocr_blocks WHERE image_id = ?1", params![image_id])
-            .map_err(|e| e.to_string())?;
-        cleared += conn
-            .execute(
-                "UPDATE images SET ocr_full_text = '' WHERE id = ?1",
+    conn.execute_batch("SAVEPOINT sp_clear_batch_ocr")
+        .map_err(|e| e.to_string())?;
+    let res = (|| -> Result<usize, String> {
+        let mut cleared = 0usize;
+        for image_id in image_ids {
+            conn.execute("DELETE FROM ocr_blocks WHERE image_id = ?1", params![image_id])
+                .map_err(|e| e.to_string())?;
+            cleared += conn
+                .execute(
+                    "UPDATE images SET ocr_full_text = '' WHERE id = ?1",
+                    params![image_id],
+                )
+                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "DELETE FROM image_tags WHERE image_id = ?1 AND source = 'ocr' AND status != 'confirmed'",
                 params![image_id],
             )
             .map_err(|e| e.to_string())?;
-        conn.execute(
-            "DELETE FROM image_tags WHERE image_id = ?1 AND source = 'ocr' AND status != 'confirmed'",
-            params![image_id],
-        )
-        .map_err(|e| e.to_string())?;
-        let _ = crate::ai::concepts::prune_text_gated_siglip_tags_for_image(&conn, image_id, 0);
-        sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
+            let _ = crate::ai::concepts::prune_text_gated_siglip_tags_for_image(&conn, image_id, 0);
+            sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
+        }
+        let _ = prune_orphan_tags(&conn);
+        Ok(cleared)
+    })();
+    match res {
+        Ok(n) => {
+            conn.execute_batch("RELEASE SAVEPOINT sp_clear_batch_ocr")
+                .map_err(|e| e.to_string())?;
+            Ok(n)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_clear_batch_ocr; RELEASE SAVEPOINT sp_clear_batch_ocr;",
+            );
+            Err(e)
+        }
     }
-    Ok(cleared)
 }
 
 #[tauri::command]
@@ -196,20 +214,50 @@ pub fn clear_auto_tags(
 ) -> Result<Option<ImageDetail>, String> {
     {
         let conn = state.db.lock();
-        conn.execute(
-            "DELETE FROM image_tags WHERE image_id = ?1 AND status != 'confirmed'",
-            params![image_id],
-        )
-        .map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM ocr_blocks WHERE image_id = ?1", params![image_id])
+        conn.execute_batch("SAVEPOINT sp_clear_auto_tags")
             .map_err(|e| e.to_string())?;
-        conn.execute(
-            "UPDATE images SET ocr_full_text = '' WHERE id = ?1",
-            params![image_id],
-        )
-        .map_err(|e| e.to_string())?;
-        sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
+        let res = (|| -> Result<(), String> {
+            conn.execute(
+                "DELETE FROM image_tags WHERE image_id = ?1 AND status != 'confirmed'",
+                params![image_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute("DELETE FROM ocr_blocks WHERE image_id = ?1", params![image_id])
+                .map_err(|e| e.to_string())?;
+            conn.execute(
+                "DELETE FROM image_embeddings WHERE image_id = ?1",
+                params![image_id],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE images
+                 SET ocr_full_text = '',
+                     tagger_model_id = '',
+                     tag_status = 'untagged',
+                     tag_error = '',
+                     tagged_at = NULL
+                 WHERE id = ?1",
+                params![image_id],
+            )
+            .map_err(|e| e.to_string())?;
+            let _ = prune_orphan_tags(&conn);
+            sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("RELEASE SAVEPOINT sp_clear_auto_tags")
+                    .map_err(|e| e.to_string())?;
+            }
+            Err(e) => {
+                let _ = conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT sp_clear_auto_tags; RELEASE SAVEPOINT sp_clear_auto_tags;",
+                );
+                return Err(e);
+            }
+        }
     }
+    state.vector_index.write().remove(image_id);
     let conn = state.db.lock();
     state.get_image_detail_resolved(&conn, image_id)
 }
@@ -281,10 +329,16 @@ pub async fn recompute_media_extras(
 }
 
 #[tauri::command]
-pub fn reveal_in_explorer(path: String) -> Result<(), String> {
+pub fn reveal_in_explorer(
+    state: State<'_, Arc<SharedState>>,
+    path: String,
+) -> Result<(), String> {
     let trimmed = path.trim();
     if trimmed.is_empty() {
         return Err("File path is empty".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err("Invalid characters in file path".to_string());
     }
 
     // Normalize slashes and strip extended-length UNC prefix (\\?\) which explorer.exe /select ignores
@@ -293,6 +347,20 @@ pub fn reveal_in_explorer(path: String) -> Result<(), String> {
         .trim_start_matches(r"\\?\")
         .to_string();
     let p = Path::new(&normalized);
+
+    // Block arbitrary remote SMB/UNC paths (`\\server\share`) unless inside a user-configured watched folder
+    if normalized.starts_with(r"\\") {
+        let allowed_unc = {
+            let conn = state.db.lock();
+            crate::indexer::find_matching_folder_for_path(&conn, p)
+                .ok()
+                .flatten()
+                .is_some()
+        };
+        if !allowed_unc {
+            return Err("Refusing to open untrusted remote UNC path".to_string());
+        }
+    }
 
     #[cfg(target_os = "windows")]
     {

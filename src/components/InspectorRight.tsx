@@ -89,6 +89,7 @@ interface InspectorRightProps {
   onDetailUpdated: (updated: ImageDetail | null) => void;
   onMediaRecomputed: (updated: ImageDetail | null) => void;
   onImageRenamed: (imageId: number) => void;
+  onRequeueImage?: (imageId: number) => void;
   onClickTagSearch: (tag: string) => void;
   onToast: (msg: string) => void;
 }
@@ -231,6 +232,7 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
   onDetailUpdated,
   onMediaRecomputed,
   onImageRenamed,
+  onRequeueImage,
   onClickTagSearch,
   onToast,
 }) => {
@@ -433,8 +435,12 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
           <button
             type="button"
             onClick={async () => {
-              await api.requeueImages([detail.id]);
-              onToast(t("inspector.queuedOne"));
+              if (onRequeueImage) {
+                onRequeueImage(detail.id);
+              } else {
+                await api.requeueImages([detail.id]);
+                onToast(t("inspector.queuedOne"));
+              }
             }}
             title={t("inspector.reanalyze")}
             className="p-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 shrink-0 cursor-pointer"
@@ -961,8 +967,12 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
           <button
             type="button"
             onClick={async () => {
-              await api.requeueImages([detail.id]);
-              onToast(t("inspector.queuedOne"));
+              if (onRequeueImage) {
+                onRequeueImage(detail.id);
+              } else {
+                await api.requeueImages([detail.id]);
+                onToast(t("inspector.queuedOne"));
+              }
             }}
             className="w-full py-1.5 px-2 rounded-md hover:bg-white/[0.05] text-left text-zinc-300 flex items-center gap-2 cursor-pointer"
           >

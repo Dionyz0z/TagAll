@@ -80,8 +80,20 @@ pub struct CustomConceptsDto {
 #[tauri::command]
 pub fn get_custom_concepts(state: State<'_, Arc<SharedState>>) -> Result<CustomConceptsDto, String> {
     let text = if state.custom_tags_path.is_file() {
-        std::fs::read_to_string(&state.custom_tags_path)
-            .unwrap_or_else(|_| state.ai.lock().custom_concepts_text().to_string())
+        match std::fs::read_to_string(&state.custom_tags_path) {
+            Ok(disk_txt) => {
+                let needs_sync = state.ai.lock().custom_concepts_text() != disk_txt;
+                if needs_sync {
+                    {
+                        let conn = state.db.lock();
+                        let _ = set_setting(&conn, "custom_concepts_text", &disk_txt);
+                    }
+                    let _ = state.ai.lock().set_custom_concepts(disk_txt.clone());
+                }
+                disk_txt
+            }
+            Err(_) => state.ai.lock().custom_concepts_text().to_string(),
+        }
     } else {
         state.ai.lock().custom_concepts_text().to_string()
     };

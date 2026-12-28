@@ -349,6 +349,7 @@ export const en: Record<string, string> = {
   "updater.portableHint": "Portable mode detected: download the new portable .zip from GitHub Releases so nothing gets installed into Windows.",
   "updater.openPortableRelease": "Download portable .zip",
   "updater.checkError": "Update check failed: {error}",
+  "updater.installError": "Update installation failed: {error}",
 
   // Tag Aliases, Blacklist & Sidebar Rename/Merge
   "settings.tagAliasesTitle": "Tag aliases & remapping",

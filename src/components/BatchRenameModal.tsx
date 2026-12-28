@@ -13,6 +13,7 @@ interface BatchRenameModalProps {
   onClose: () => void;
   onRenamed: (batchId: string, count: number) => void;
   onBatchUndone: (restored: number) => void;
+  onToast?: (msg: string) => void;
 }
 
 export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
@@ -24,6 +25,7 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
   onClose,
   onRenamed,
   onBatchUndone,
+  onToast,
 }) => {
   const { t } = useI18n();
   const [previews, setPreviews] = useState<RenamePreviewItem[]>([]);
@@ -31,7 +33,12 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
   const [applying, setApplying] = useState(false);
 
   useEffect(() => {
-    if (!open || targetImageIds.length === 0) return;
+    if (!open) return;
+    if (targetImageIds.length === 0) {
+      setPreviews([]);
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     setLoading(true);
     api
@@ -39,13 +46,19 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
       .then((res) => {
         if (!cancelled) setPreviews(res);
       })
+      .catch((err) => {
+        if (!cancelled) {
+          setPreviews([]);
+          onToast?.(t("toast.renameError", { error: String(err) }));
+        }
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
     };
-  }, [open, targetImageIds, options]);
+  }, [open, targetImageIds, options, onToast, t]);
 
   if (!open) return null;
 
@@ -55,7 +68,14 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
     setApplying(true);
     try {
       const res = await api.applyBatchRename(targetImageIds, options);
-      onRenamed(res.batchId, res.renamedCount);
+      if (res.renamedCount > 0) {
+        onRenamed(res.batchId, res.renamedCount);
+      }
+      if (res.firstError) {
+        onToast?.(t("toast.renameError", { error: res.firstError }));
+      }
+    } catch (err) {
+      onToast?.(t("toast.renameError", { error: String(err) }));
     } finally {
       setApplying(false);
     }
@@ -67,6 +87,8 @@ export const BatchRenameModal: React.FC<BatchRenameModalProps> = ({
     try {
       const restored = await api.undoBatchRename(lastBatchId);
       onBatchUndone(restored);
+    } catch (err) {
+      onToast?.(t("toast.undoError", { error: String(err) }));
     } finally {
       setApplying(false);
     }

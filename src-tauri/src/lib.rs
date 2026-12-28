@@ -6,10 +6,11 @@ pub mod renamer;
 pub mod state;
 
 use crate::ai::worker::spawn_background_worker;
-use crate::db::{get_setting, set_setting};
+use crate::db::{get_setting, normalize_tag_name, set_setting};
 use crate::indexer::{
-    find_matching_folder_for_path, index_single_file, media::regenerate_media_extras,
+    find_matching_folder_for_path, index_single_file_with_vec, media::regenerate_media_extras,
 };
+use crate::renamer::{execute_batch_rename, RenameOptions};
 use crate::state::SharedState;
 use rusqlite::params;
 use std::path::{Path, PathBuf};
@@ -117,34 +118,65 @@ pub fn run() {
                 let _ = crate::db::reclassify_auto_tags(&conn, &thresholds);
             }
 
-            // Background listener for live file-system watcher events
+            // Background listener for live file-system watcher events (batched & deduplicated over 350ms)
             let state_for_watch = Arc::clone(&shared_state);
             let app_for_watch = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                while let Some(changed_path) = watch_rx.recv().await {
+                while let Some(first_path) = watch_rx.recv().await {
+                    // Coalesce burst events (e.g. copying or batch-renaming hundreds of files) in one 350ms window
+                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+                    let mut batch_paths = std::collections::HashSet::new();
+                    batch_paths.insert(first_path);
+                    while let Ok(more) = watch_rx.try_recv() {
+                        batch_paths.insert(more);
+                    }
+
                     if state_for_watch.worker_paused.load(Ordering::SeqCst) {
                         continue;
                     }
-                    // Brief delay so newly written/downloaded files finish flushing to disk
-                    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+
                     let st = Arc::clone(&state_for_watch);
                     let app_h = app_for_watch.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        let folder_match = {
-                            let conn = st.db.lock();
-                            find_matching_folder_for_path(&conn, &changed_path).unwrap_or(None)
-                        };
-                        if let Some((folder_id, auto_tag, _auto_rename, _tpl)) = folder_match {
-                            if let Ok(Some((img_id, is_new))) =
-                                index_single_file(&st.db, folder_id, auto_tag, &changed_path, &st.thumb_dir)
-                            {
-                                if is_new {
-                                    let _ = app_h.emit("library://image-added", img_id);
-                                    if auto_tag {
-                                        st.worker_wake.notify_one();
+                        let mut last_new_id: Option<i64> = None;
+                        let mut wake_worker = false;
+
+                        for changed_path in batch_paths {
+                            let folder_match = {
+                                let conn = st.db.lock();
+                                find_matching_folder_for_path(&conn, &changed_path).unwrap_or(None)
+                            };
+                            if let Some((folder_id, auto_tag, auto_rename, tpl)) = folder_match {
+                                if let Ok(Some((img_id, is_new))) = index_single_file_with_vec(
+                                    &st.db,
+                                    Some(&st.vector_index),
+                                    folder_id,
+                                    auto_tag,
+                                    &changed_path,
+                                    &st.thumb_dir,
+                                ) {
+                                    if is_new {
+                                        last_new_id = Some(img_id);
+                                        if auto_tag {
+                                            wake_worker = true;
+                                        } else if auto_rename {
+                                            let opts = RenameOptions {
+                                                template: tpl,
+                                                ..RenameOptions::default()
+                                            };
+                                            let conn = st.db.lock();
+                                            let _ = execute_batch_rename(&conn, &[img_id], &opts);
+                                        }
                                     }
                                 }
                             }
+                        }
+
+                        if let Some(img_id) = last_new_id {
+                            let _ = app_h.emit("library://image-added", img_id);
+                        }
+                        if wake_worker {
+                            st.worker_wake.notify_one();
                         }
                     })
                     .await;
@@ -193,7 +225,7 @@ pub fn run() {
                             if let Ok(mut rdr) = csv::Reader::from_path(&csv_path) {
                                 let mut updates: Vec<(String, String)> = Vec::new();
                                 for rec in rdr.records().flatten() {
-                                    let raw_name = rec.get(1).unwrap_or("").trim().to_lowercase().replace(' ', "_");
+                                    let raw_name = normalize_tag_name(rec.get(1).unwrap_or(""));
                                     let raw_cat = match rec.get(2).unwrap_or("0").trim() {
                                         "1" | "artist" => "artist",
                                         "3" | "copyright" => "copyright",

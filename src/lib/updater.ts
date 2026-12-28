@@ -51,23 +51,23 @@ export async function checkForAppUpdate(): Promise<PendingUpdateInfo | null> {
     const update = await check({ timeout: 12000 });
     if (!update) return null;
 
-    const liveBody = await fetchLiveGitHubReleaseBody(update.version);
+    const cleanVersion = update.version.replace(/^v/i, "").trim() || update.version;
+    const cleanCurrent =
+      update.currentVersion.replace(/^v/i, "").trim() || update.currentVersion;
+    const liveBody = await fetchLiveGitHubReleaseBody(cleanVersion);
 
     return {
-      version: update.version,
-      currentVersion: update.currentVersion,
+      version: cleanVersion,
+      currentVersion: cleanCurrent,
       date: update.date,
       body: liveBody ?? update.body,
       rawUpdate: update,
     };
   } catch (err) {
     const msg = String(err);
-    // When no published release with latest.json exists yet (HTTP 404), treat cleanly as up-to-date
-    if (
-      msg.includes("404") ||
-      msg.includes("valid release JSON") ||
-      msg.includes("status code")
-    ) {
+    // Only treat genuine HTTP 404 (no published release / latest.json yet) as up-to-date;
+    // propagate HTTP 403/5xx/network errors so manual update checks don't falsely claim up-to-date.
+    if (/\b404\b/.test(msg)) {
       return null;
     }
     throw err;

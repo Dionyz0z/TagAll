@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useMemo, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { en } from "./en";
 import { de } from "./de";
 
@@ -30,6 +30,10 @@ export const I18nProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     return "en";
   });
+
+  useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
 
   const setLang = useCallback((next: Lang) => {
     setLangState(next);

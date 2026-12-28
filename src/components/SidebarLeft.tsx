@@ -114,17 +114,32 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
     if (!tagMenu) return;
     const close = () => setTagMenu(null);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
+      if (e.key === "Escape") {
+        e.stopImmediatePropagation();
+        close();
+      }
     };
     window.addEventListener("mousedown", close);
     window.addEventListener("wheel", close, { passive: true });
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     return () => {
       window.removeEventListener("mousedown", close);
       window.removeEventListener("wheel", close);
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
     };
   }, [tagMenu]);
+
+  useEffect(() => {
+    if (!renameDialogTag) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !submittingRename) {
+        e.stopImmediatePropagation();
+        setRenameDialogTag(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [renameDialogTag, submittingRename]);
 
   const renderSmartIcon = (icon: string) => {
     switch (icon) {

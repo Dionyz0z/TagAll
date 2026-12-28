@@ -173,6 +173,8 @@ export const App: React.FC = () => {
   const activeImageIdRef = useRef<number | null>(null);
   activeImageIdRef.current = activeImageId;
   const searchSeqRef = useRef<number>(0);
+  const detailSeqRef = useRef<number>(0);
+  const sidebarSeqRef = useRef<number>(0);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [activeDetail, setActiveDetail] = useState<ImageDetail | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -213,6 +215,7 @@ export const App: React.FC = () => {
 
   // Batch Renamer
   const [showRenameModal, setShowRenameModal] = useState(false);
+  const [renameModalIds, setRenameModalIds] = useState<number[]>([]);
   const [lastBatchId, setLastBatchId] = useState<string | null>(null);
   const [renameOptions, setRenameOptions] = useState<RenameOptions>({
     template: "{id}_{tags}",
@@ -297,9 +300,15 @@ export const App: React.FC = () => {
       setCheckingUpdate(true);
       try {
         const found = await checkForAppUpdate();
-        setPendingUpdate(found);
+        setPendingUpdate((prev) => {
+          if (prev && prev.rawUpdate !== found?.rawUpdate) {
+            prev.rawUpdate.close().catch(() => {});
+          }
+          return found;
+        });
         setUpdateCheckedUpToDate(found === null);
       } catch (err) {
+        setUpdateCheckedUpToDate(false);
         if (!silent) {
           showToast(t("updater.checkError", { error: String(err) }));
         }
@@ -319,7 +328,7 @@ export const App: React.FC = () => {
     } catch (err) {
       setInstallingUpdate(false);
       setUpdateProgressPct(null);
-      showToast(t("updater.checkError", { error: String(err) }));
+      showToast(t("updater.installError", { error: String(err) }));
     }
   }, [pendingUpdate, installingUpdate, showToast, t]);
 
@@ -344,7 +353,26 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  const refreshActiveDetail = useCallback((targetId?: number | null) => {
+    const id = targetId !== undefined ? targetId : activeImageIdRef.current;
+    if (id === null) {
+      detailSeqRef.current++;
+      setActiveDetail(null);
+      return;
+    }
+    const seq = ++detailSeqRef.current;
+    api
+      .getImageDetails(id)
+      .then((detail) => {
+        if (seq === detailSeqRef.current && activeImageIdRef.current === id) {
+          setActiveDetail(detail);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const refreshSidebarMeta = useCallback(async () => {
+    const seq = ++sidebarSeqRef.current;
     const [f, sv, tags, qs, mo, thr, rules] = await Promise.all([
       api.listFolders(),
       api.getSmartViews(),
@@ -354,6 +382,7 @@ export const App: React.FC = () => {
       api.getTagThresholds(),
       api.getTagRules(),
     ]);
+    if (seq !== sidebarSeqRef.current) return;
     setFolders(f);
     setSmartViews(sv);
     setTopTags(tags);
@@ -381,6 +410,20 @@ export const App: React.FC = () => {
     if (seq !== searchSeqRef.current) return;
     setImages(res.images);
     setMissingEmbeddings(res.missingEmbeddings);
+    const visibleIdSet = new Set(res.images.map((img) => img.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<number>();
+      for (const id of prev) {
+        if (visibleIdSet.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
     if (res.semanticActive) {
       api
         .getModelsOverview()
@@ -422,90 +465,103 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [runSearch]);
 
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
+  const refreshSidebarMetaRef = useRef(refreshSidebarMeta);
+  refreshSidebarMetaRef.current = refreshSidebarMeta;
+  const refreshActiveDetailRef = useRef(refreshActiveDetail);
+  refreshActiveDetailRef.current = refreshActiveDetail;
+
   // Load full details for active image
   useEffect(() => {
-    if (activeImageId === null) {
-      setActiveDetail(null);
-      return;
-    }
-    let cancelled = false;
-    api
-      .getImageDetails(activeImageId)
-      .then((detail) => {
-        if (!cancelled) setActiveDetail(detail);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [activeImageId]);
+    refreshActiveDetail(activeImageId);
+  }, [activeImageId, refreshActiveDetail]);
 
-  // Subscribe to live Tauri backend events
+  // Subscribe once on mount to live Tauri backend events (avoids listener churn on every search keystroke)
   useEffect(() => {
-    const unlistenPromises = [
-      listen<WorkerProgressPayload>("tagging://progress", (ev) => {
-        setQueueStats(ev.payload.stats);
-        setModelsOverview((prev) =>
-          prev
-            ? {
-                ...prev,
-                activeProvider: ev.payload.activeProvider,
-                gpu: ev.payload.gpu ?? prev.gpu,
-              }
-            : prev
-        );
-      }),
-      listen<GpuVramInfoDto>("gpu://vram-updated", (ev) => {
-        setModelsOverview((prev) =>
-          prev ? { ...prev, gpu: ev.payload } : prev
-        );
-      }),
-      listen<number>("tagging://image-updated", (ev) => {
-        const updatedId = ev.payload;
-        runSearch();
-        api.autocompleteTags(undefined, 80).then(setTopTags);
-        api.getModelsOverview().then(setModelsOverview);
-        if (activeImageId !== null && (updatedId === 0 || activeImageId === updatedId)) {
-          api.getImageDetails(activeImageId).then(setActiveDetail);
-        }
-      }),
-      listen<number>("library://image-added", () => {
-        refreshSidebarMeta();
-        runSearch();
-      }),
-      listen<number>("library://media-recomputed", () => {
-        setMediaVersion(Date.now());
-        runSearch();
-        if (activeImageId !== null) {
-          api.getImageDetails(activeImageId).then(setActiveDetail);
-        }
-      }),
-      listen<DownloadProgressEvent>("models://download-progress", (ev) => {
-        setDownloadProgress(ev.payload);
-      }),
-      listen<FolderScanProgressEvent>("library://scan-progress", (ev) => {
-        const p = ev.payload;
-        if (p.done) {
-          setScanProgress(null);
-          return;
-        }
-        setScanProgress(p);
-        const now = Date.now();
-        if (
-          p.added > lastScanRefreshRef.current.added &&
-          now - lastScanRefreshRef.current.ts >= 900
-        ) {
-          lastScanRefreshRef.current = { ts: now, added: p.added };
-          api.listFolders().then(setFolders);
-          runSearch();
-        }
-      }),
-    ];
+    let disposed = false;
+    const activeUnlisteners: Array<() => void> = [];
+    const register = <T,>(
+      eventName: string,
+      handler: (payload: T) => void
+    ) => {
+      listen<T>(eventName, (ev) => {
+        if (!disposed) handler(ev.payload);
+      })
+        .then((un) => {
+          if (disposed) {
+            un();
+          } else {
+            activeUnlisteners.push(un);
+          }
+        })
+        .catch(() => {});
+    };
+
+    register<WorkerProgressPayload>("tagging://progress", (payload) => {
+      setQueueStats(payload.stats);
+      setModelsOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              activeProvider: payload.activeProvider,
+              gpu: payload.gpu ?? prev.gpu,
+            }
+          : prev
+      );
+    });
+    register<GpuVramInfoDto>("gpu://vram-updated", (payload) => {
+      setModelsOverview((prev) =>
+        prev ? { ...prev, gpu: payload } : prev
+      );
+    });
+    register<number>("tagging://image-updated", (updatedId) => {
+      runSearchRef.current();
+      api.autocompleteTags(undefined, 80).then(setTopTags).catch(() => {});
+      api.getModelsOverview().then(setModelsOverview).catch(() => {});
+      const curId = activeImageIdRef.current;
+      if (curId !== null && (updatedId === 0 || curId === updatedId)) {
+        refreshActiveDetailRef.current(curId);
+      }
+    });
+    register<number>("library://image-added", () => {
+      refreshSidebarMetaRef.current();
+      runSearchRef.current();
+    });
+    register<number>("library://media-recomputed", () => {
+      setMediaVersion(Date.now());
+      runSearchRef.current();
+      if (activeImageIdRef.current !== null) {
+        refreshActiveDetailRef.current(activeImageIdRef.current);
+      }
+    });
+    register<DownloadProgressEvent>("models://download-progress", (payload) => {
+      setDownloadProgress(payload);
+    });
+    register<FolderScanProgressEvent>("library://scan-progress", (p) => {
+      if (p.done) {
+        setScanProgress(null);
+        return;
+      }
+      setScanProgress(p);
+      const now = Date.now();
+      if (
+        p.added > lastScanRefreshRef.current.added &&
+        now - lastScanRefreshRef.current.ts >= 900
+      ) {
+        lastScanRefreshRef.current = { ts: now, added: p.added };
+        api.listFolders().then(setFolders).catch(() => {});
+        runSearchRef.current();
+      }
+    });
 
     return () => {
-      unlistenPromises.forEach((p) => p.then((un) => un()));
+      disposed = true;
+      for (const un of activeUnlisteners) {
+        un();
+      }
     };
-  }, [activeImageId, refreshSidebarMeta, runSearch]);
+  }, []);
 
   const handleAddFolder = async () => {
     const picked = await open({
@@ -580,8 +636,14 @@ export const App: React.FC = () => {
 
   const handleOpenCanvas = (img: ImageSummary) => {
     setActiveImageId(img.id);
+    setSelectedIds((prev) => (prev.has(img.id) ? prev : new Set([img.id])));
     setViewMode("canvas");
   };
+
+  const openBatchRenameForIds = useCallback((ids: number[]) => {
+    setRenameModalIds(ids);
+    setShowRenameModal(true);
+  }, []);
 
   const handleOpenContextMenu = useCallback(
     (
@@ -616,11 +678,6 @@ export const App: React.FC = () => {
     [images, activeImageId]
   );
 
-  const renameTargetIds = useMemo(() => {
-    if (selectedIds.size > 0) return Array.from(selectedIds);
-    return images.map((i) => i.id);
-  }, [selectedIds, images]);
-
   const selectedTotalBytes = useMemo(() => {
     if (selectedIds.size === 0) return 0;
     let sum = 0;
@@ -630,13 +687,16 @@ export const App: React.FC = () => {
     return sum;
   }, [images, selectedIds]);
 
-  const installedModelsCount = useMemo(
-    () =>
-      modelsOverview
-        ? modelsOverview.models.filter((m) => m.installed).length
-        : 0,
-    [modelsOverview]
-  );
+  const hasActiveRunnableModel = useMemo(() => {
+    if (!modelsOverview) return false;
+    return modelsOverview.models.some(
+      (m) =>
+        m.installed &&
+        (m.id === modelsOverview.activeTaggerModel ||
+          m.id === "pp_ocrv6s" ||
+          m.id === modelsOverview.activeSemanticModel)
+    );
+  }, [modelsOverview]);
 
   const locationTitle = useMemo(() => {
     if (activeFolderId !== null) {
@@ -672,6 +732,7 @@ export const App: React.FC = () => {
   const handleSelectSmartView = (sv: SmartView) => {
     try {
       const parsed = JSON.parse(sv.queryJson);
+      setViewMode("grid");
       setSimilarAnchor(null);
       setActiveSmartViewId(sv.id);
       setActiveFolderId(parsed.folderId ?? null);
@@ -689,6 +750,7 @@ export const App: React.FC = () => {
   };
 
   const handleResetAllFilters = () => {
+    setViewMode("grid");
     setSimilarAnchor(null);
     setActiveFolderId(null);
     setActiveSmartViewId(null);
@@ -715,7 +777,7 @@ export const App: React.FC = () => {
   };
 
   const handleTagIds = async (ids: number[]) => {
-    if (installedModelsCount === 0) {
+    if (!hasActiveRunnableModel) {
       setSettingsTab("models");
       setShowSettings(true);
       showToast(t("toast.noModels"));
@@ -800,6 +862,8 @@ export const App: React.FC = () => {
               folders={folders}
               activeFolderId={activeFolderId}
               onSelectFolder={(fid) => {
+                setViewMode("grid");
+                setSimilarAnchor(null);
                 setActiveSmartViewId(null);
                 setRatingFilter(null);
                 setHasOcrFilter(null);
@@ -891,6 +955,7 @@ export const App: React.FC = () => {
               topTags={topTags}
               requiredTags={requiredTags}
               onToggleTagFilter={(tag) => {
+                setViewMode("grid");
                 setSimilarAnchor(null);
                 setRequiredTags((prev) =>
                   prev.includes(tag)
@@ -914,9 +979,7 @@ export const App: React.FC = () => {
                   );
                   await refreshSidebarMeta();
                   await runSearch();
-                  if (activeImageId !== null) {
-                    api.getImageDetails(activeImageId).then(setActiveDetail);
-                  }
+                  refreshActiveDetail();
                   showToast(
                     t("toast.tagMerged", { count, old: oldName, new: newName })
                   );
@@ -932,9 +995,7 @@ export const App: React.FC = () => {
                   );
                   await refreshSidebarMeta();
                   await runSearch();
-                  if (activeImageId !== null) {
-                    api.getImageDetails(activeImageId).then(setActiveDetail);
-                  }
+                  refreshActiveDetail();
                   showToast(
                     t("toast.tagBlacklisted", { tag: tagName, count: removed })
                   );
@@ -948,7 +1009,7 @@ export const App: React.FC = () => {
               }
               gpuInfo={modelsOverview?.gpu ?? null}
               onQueueUntagged={async () => {
-                if (installedModelsCount === 0) {
+                if (!hasActiveRunnableModel) {
                   setSettingsTab("models");
                   setShowSettings(true);
                   showToast(t("toast.noModels"));
@@ -966,8 +1027,11 @@ export const App: React.FC = () => {
               }}
               onUnloadVram={handleUnloadVram}
               onFilterFailed={() => {
+                setViewMode("grid");
                 setSimilarAnchor(null);
                 setActiveSmartViewId(null);
+                setRatingFilter(null);
+                setHasOcrFilter(null);
                 setTagStatusFilter((prev) =>
                   prev === "error" ? null : "error"
                 );
@@ -1001,20 +1065,24 @@ export const App: React.FC = () => {
             locationTitle={locationTitle}
             query={query}
             onQueryChange={(q) => {
+              if (viewMode === "canvas") setViewMode("grid");
               if (similarAnchor) setSimilarAnchor(null);
               setQuery(q);
             }}
             semantic={semantic}
             onSemanticChange={(val) => {
+              if (viewMode === "canvas") setViewMode("grid");
               if (similarAnchor) setSimilarAnchor(null);
               setSemantic(val);
             }}
             requiredTags={requiredTags}
             onRemoveRequiredTag={(tag) => {
+              if (viewMode === "canvas") setViewMode("grid");
               setSimilarAnchor(null);
               setRequiredTags((prev) => prev.filter((tg) => tg !== tag));
             }}
             onAddRequiredTag={(tag) => {
+              if (viewMode === "canvas") setViewMode("grid");
               setSimilarAnchor(null);
               setRequiredTags((prev) =>
                 prev.includes(tag) ? prev : [...prev, tag]
@@ -1029,12 +1097,12 @@ export const App: React.FC = () => {
             thumbSize={thumbSize}
             onThumbSizeChange={setThumbSize}
             totalResults={images.length}
-            missingModels={installedModelsCount === 0}
+            missingModels={!hasActiveRunnableModel}
             missingEmbeddings={missingEmbeddings}
             onTagView={() => handleTagIds(images.map((i) => i.id))}
-            onRenameView={() => setShowRenameModal(true)}
+            onRenameView={() => openBatchRenameForIds(images.map((i) => i.id))}
             onOpenSettings={() => {
-              setSettingsTab(installedModelsCount === 0 ? "models" : "general");
+              setSettingsTab(!hasActiveRunnableModel ? "models" : "general");
               setShowSettings(true);
             }}
             onSaveSmartView={handleSaveSmartView}
@@ -1154,10 +1222,24 @@ export const App: React.FC = () => {
                 onDeselectAll={clearSelection}
                 onAddFolder={handleAddFolder}
                 onClearSearch={() => {
+                  const hadNonFolderFilter =
+                    similarAnchor !== null ||
+                    query.trim().length > 0 ||
+                    requiredTags.length > 0 ||
+                    activeSmartViewId !== null ||
+                    ratingFilter !== null ||
+                    hasOcrFilter !== null ||
+                    tagStatusFilter !== null;
                   setSimilarAnchor(null);
+                  setActiveSmartViewId(null);
                   setQuery("");
                   setRequiredTags([]);
+                  setRatingFilter(null);
+                  setHasOcrFilter(null);
                   setTagStatusFilter(null);
+                  if (!hadNonFolderFilter) {
+                    setActiveFolderId(null);
+                  }
                 }}
               />
 
@@ -1165,14 +1247,16 @@ export const App: React.FC = () => {
                 selectedCount={selectedIds.size}
                 totalBytes={selectedTotalBytes}
                 onTagSelected={() => handleTagIds(Array.from(selectedIds))}
-                onRenameSelected={() => setShowRenameModal(true)}
+                onRenameSelected={() =>
+                  openBatchRenameForIds(Array.from(selectedIds))
+                }
                 onClearOcrSelected={async () => {
                   const ids = Array.from(selectedIds);
                   const cleared = await api.clearBatchOcr(ids);
                   showToast(t("toast.ocrBatchCleared", { count: cleared }));
                   runSearch();
-                  if (activeImageId && selectedIds.has(activeImageId)) {
-                    api.getImageDetails(activeImageId).then(setActiveDetail);
+                  if (activeImageId !== null && ids.includes(activeImageId)) {
+                    refreshActiveDetail(activeImageId);
                   }
                 }}
                 onSelectAll={() =>
@@ -1223,10 +1307,12 @@ export const App: React.FC = () => {
                 runSearch();
               }}
               onImageRenamed={(imgId) => {
-                api.getImageDetails(imgId).then(setActiveDetail);
+                refreshActiveDetail(imgId);
                 runSearch();
               }}
+              onRequeueImage={(imgId) => handleTagIds([imgId])}
               onClickTagSearch={(tag) => {
+                setViewMode("grid");
                 setSimilarAnchor(null);
                 setRequiredTags((prev) =>
                   prev.includes(tag) ? prev : [...prev, tag]
@@ -1264,7 +1350,7 @@ export const App: React.FC = () => {
         onRetag={(ids) => handleTagIds(ids)}
         onRename={(ids) => {
           setSelectedIds(new Set(ids));
-          setShowRenameModal(true);
+          openBatchRenameForIds(ids);
         }}
         onTrash={handleTrashImages}
       />
@@ -1272,26 +1358,25 @@ export const App: React.FC = () => {
       {/* Batch Booru Renamer Modal */}
       <BatchRenameModal
         open={showRenameModal}
-        targetImageIds={renameTargetIds}
+        targetImageIds={renameModalIds}
         options={renameOptions}
         lastBatchId={lastBatchId}
         onChangeOptions={setRenameOptions}
         onClose={() => setShowRenameModal(false)}
+        onToast={showToast}
         onRenamed={(batchId, count) => {
-          setLastBatchId(batchId);
+          if (count > 0) {
+            setLastBatchId(batchId);
+          }
           showToast(t("toast.renamedMany", { count }));
           runSearch();
-          if (activeImageId) {
-            api.getImageDetails(activeImageId).then(setActiveDetail);
-          }
+          refreshActiveDetail();
         }}
         onBatchUndone={(restored) => {
           setLastBatchId(null);
           showToast(t("toast.batchUndone", { count: restored }));
           runSearch();
-          if (activeImageId) {
-            api.getImageDetails(activeImageId).then(setActiveDetail);
-          }
+          refreshActiveDetail();
         }}
       />
 
@@ -1307,18 +1392,14 @@ export const App: React.FC = () => {
           setThresholds(saved);
           runSearch();
           api.autocompleteTags(undefined, 80).then(setTopTags);
-          if (activeImageId) {
-            api.getImageDetails(activeImageId).then(setActiveDetail);
-          }
+          refreshActiveDetail();
         }}
         tagRules={tagRules}
         onTagRulesSaved={(res) => {
           setTagRules(res.rules);
           refreshSidebarMeta();
           runSearch();
-          if (activeImageId !== null) {
-            api.getImageDetails(activeImageId).then(setActiveDetail);
-          }
+          refreshActiveDetail();
           showToast(
             t("settings.tagRulesApplied", {
               merged: res.stats.mergedUsages,
@@ -1345,9 +1426,7 @@ export const App: React.FC = () => {
         onTaggerReindexed={async (count) => {
           await refreshSidebarMeta();
           await runSearch();
-          if (activeImageId !== null) {
-            api.getImageDetails(activeImageId).then(setActiveDetail);
-          }
+          refreshActiveDetail();
           showToast(t("settings.retagDone", { count }));
         }}
         onSelectSemanticModel={async (modelId) => {
@@ -1368,9 +1447,7 @@ export const App: React.FC = () => {
         onSemanticReindexed={async (count) => {
           await refreshSidebarMeta();
           await runSearch();
-          if (activeImageId !== null) {
-            api.getImageDetails(activeImageId).then(setActiveDetail);
-          }
+          refreshActiveDetail();
           showToast(t("settings.reindexDone", { count }));
         }}
         onChangeModelsDir={async (newPath) => {
@@ -1383,17 +1460,19 @@ export const App: React.FC = () => {
           setMediaVersion(Date.now());
           showToast(t("settings.recomputeDone", { count }));
           runSearch();
-          if (activeImageId) {
-            api.getImageDetails(activeImageId).then(setActiveDetail);
-          }
+          refreshActiveDetail();
         }}
         onDatabaseCleared={async () => {
           setSimilarAnchor(null);
           setActiveFolderId(null);
           setActiveSmartViewId(null);
           setQuery("");
+          setRatingFilter(null);
+          setHasOcrFilter(null);
+          setTagStatusFilter(null);
           setRequiredTags([]);
           setSelectedIds(new Set());
+          setRenameModalIds([]);
           setActiveImageId(null);
           setActiveDetail(null);
           setImages([]);

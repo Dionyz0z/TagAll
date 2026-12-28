@@ -434,6 +434,12 @@ async fn list_hf_repo_files(
         .collect())
 }
 
+pub fn part_file_path(dest_path: &Path) -> PathBuf {
+    let mut os = dest_path.as_os_str().to_os_string();
+    os.push(".part");
+    PathBuf::from(os)
+}
+
 async fn download_hf_file<F>(
     client: &reqwest::Client,
     model_id: &str,
@@ -457,7 +463,7 @@ where
 
     let resp = client
         .get(&url)
-        .header("User-Agent", "TagAll-Desktop/0.2")
+        .header("User-Agent", "TagAll-Desktop/0.3")
         .send()
         .await
         .with_context(|| format!("Download failed: {url}"))?;
@@ -467,42 +473,67 @@ where
     }
 
     let total = resp.content_length().unwrap_or(0);
-    let tmp_path = dest_path.with_extension("part");
-    let mut out = tokio::fs::File::create(&tmp_path).await?;
-    let mut stream = resp.bytes_stream();
-    let mut downloaded: u64 = 0;
-    let mut last_emit: u64 = 0;
+    let tmp_path = part_file_path(dest_path);
 
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk?;
-        out.write_all(&bytes).await?;
-        downloaded += bytes.len() as u64;
+    let stream_res: Result<u64> = async {
+        let mut out = tokio::fs::File::create(&tmp_path).await?;
+        let mut stream = resp.bytes_stream();
+        let mut downloaded: u64 = 0;
+        let mut last_emit: u64 = 0;
 
-        if downloaded - last_emit >= 256 * 1024 || (total > 0 && downloaded == total) {
-            last_emit = downloaded;
-            let percent = if total > 0 {
-                (downloaded as f32 / total as f32) * 100.0
-            } else {
-                0.0
-            };
-            on_progress(DownloadProgressEvent {
-                model_id: model_id.to_string(),
-                file_name: file_label.clone(),
-                downloaded_bytes: downloaded,
-                total_bytes: total,
-                percent,
-                status: "downloading".to_string(),
-            });
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk?;
+            out.write_all(&bytes).await?;
+            downloaded += bytes.len() as u64;
+
+            if downloaded - last_emit >= 256 * 1024 || (total > 0 && downloaded == total) {
+                last_emit = downloaded;
+                let percent = if total > 0 {
+                    (downloaded as f32 / total as f32) * 100.0
+                } else {
+                    0.0
+                };
+                on_progress(DownloadProgressEvent {
+                    model_id: model_id.to_string(),
+                    file_name: file_label.clone(),
+                    downloaded_bytes: downloaded,
+                    total_bytes: total,
+                    percent,
+                    status: "downloading".to_string(),
+                });
+            }
         }
-    }
 
-    out.flush().await?;
-    drop(out);
+        out.flush().await?;
+        drop(out);
+
+        if total > 0 && downloaded != total {
+            return Err(anyhow!(
+                "Incomplete download for {file_label}: received {downloaded} of {total} bytes"
+            ));
+        }
+        if downloaded == 0 {
+            return Err(anyhow!("Downloaded empty file (0 bytes) for {file_label}"));
+        }
+        Ok(downloaded)
+    }
+    .await;
+
+    let downloaded = match stream_res {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(err);
+        }
+    };
 
     if dest_path.exists() {
         let _ = tokio::fs::remove_file(dest_path).await;
     }
-    tokio::fs::rename(&tmp_path, dest_path).await?;
+    if let Err(rename_err) = tokio::fs::rename(&tmp_path, dest_path).await {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(rename_err.into());
+    }
 
     on_progress(DownloadProgressEvent {
         model_id: model_id.to_string(),
@@ -529,16 +560,8 @@ async fn download_onnx_with_optional_data<F>(
 where
     F: FnMut(DownloadProgressEvent),
 {
-    download_hf_file(
-        client,
-        id_str,
-        repo,
-        remote_onnx,
-        &target_dir.join(local_onnx_name),
-        on_progress,
-    )
-    .await?;
-
+    // Download external `_data` tensor weights FIRST so `ModelId::is_installed()` never turns true
+    // before companion weights are completely written.
     let remote_data = format!("{remote_onnx}_data");
     if repo_files.iter().any(|p| p == &remote_data) {
         download_hf_file(
@@ -551,6 +574,16 @@ where
         )
         .await?;
     }
+
+    download_hf_file(
+        client,
+        id_str,
+        repo,
+        remote_onnx,
+        &target_dir.join(local_onnx_name),
+        on_progress,
+    )
+    .await?;
     Ok(())
 }
 
@@ -565,6 +598,27 @@ where
     F: FnMut(DownloadProgressEvent),
 {
     let onnx_files = list_hf_repo_files(client, repo, Some("onnx")).await?;
+
+    // Download config & tokenizer BEFORE ONNX weights so worker never observes a half-ready folder
+    let _ = download_hf_file(
+        client,
+        id_str,
+        repo,
+        "preprocessor_config.json",
+        &target_dir.join("preprocessor_config.json"),
+        on_progress,
+    )
+    .await;
+
+    download_hf_file(
+        client,
+        id_str,
+        repo,
+        "tokenizer.json",
+        &target_dir.join("tokenizer.json"),
+        on_progress,
+    )
+    .await?;
 
     // Prefer fp16 weights for fast GPU DirectML execution & half download size, fallback to fp32
     let vision_remote = if onnx_files.iter().any(|f| f == "onnx/vision_model_fp16.onnx") {
@@ -613,26 +667,6 @@ where
     )
     .await?;
 
-    download_hf_file(
-        client,
-        id_str,
-        repo,
-        "tokenizer.json",
-        &target_dir.join("tokenizer.json"),
-        on_progress,
-    )
-    .await?;
-
-    let _ = download_hf_file(
-        client,
-        id_str,
-        repo,
-        "preprocessor_config.json",
-        &target_dir.join("preprocessor_config.json"),
-        on_progress,
-    )
-    .await;
-
     Ok(())
 }
 
@@ -655,14 +689,33 @@ where
     match model {
         ModelId::PixaiTaggerV1 => {
             let repo = "Mexes/pixai-tagger-v1.0-onnx-fp32-fp16-int8";
-            let root_files = list_hf_repo_files(&client, repo, None)
-                .await
-                .unwrap_or_default();
+            let root_files = list_hf_repo_files(&client, repo, None).await?;
+
+            // Download preprocess.json + selected_tags.csv BEFORE ONNX weights so worker never loads prematurely
+            if root_files.iter().any(|p| p == "preprocess.json") {
+                download_hf_file(
+                    &client,
+                    id_str,
+                    repo,
+                    "preprocess.json",
+                    &target_dir.join("preprocess.json"),
+                    &mut on_progress,
+                )
+                .await?;
+            }
+
+            download_hf_file(
+                &client,
+                id_str,
+                repo,
+                "selected_tags.csv",
+                &target_dir.join("selected_tags.csv"),
+                &mut on_progress,
+            )
+            .await?;
 
             // Prefer `model_fp16_mha.onnx` (FP16 with fused com.microsoft.MultiHeadAttention — ~1.5× faster on DirectML)
-            let onnx_remote = if root_files.is_empty()
-                || root_files.iter().any(|p| p == "model_fp16_mha.onnx")
-            {
+            let onnx_remote = if root_files.iter().any(|p| p == "model_fp16_mha.onnx") {
                 "model_fp16_mha.onnx"
             } else if root_files.iter().any(|p| p == "model_fp16.onnx") {
                 "model_fp16.onnx"
@@ -686,39 +739,32 @@ where
             {
                 let _ = tokio::fs::remove_file(target_dir.join("model_fp16.onnx")).await;
             }
+        }
+
+        ModelId::CamieTaggerV2 => {
+            let repo = "Camais03/camie-tagger-v2";
+            let root_files = list_hf_repo_files(&client, repo, None).await?;
+
+            let meta_remote = if root_files
+                .iter()
+                .any(|p| p == "camie-tagger-v2-metadata.json")
+            {
+                "camie-tagger-v2-metadata.json"
+            } else {
+                "metadata.json"
+            };
 
             download_hf_file(
                 &client,
                 id_str,
                 repo,
-                "selected_tags.csv",
-                &target_dir.join("selected_tags.csv"),
+                meta_remote,
+                &target_dir.join("camie-tagger-v2-metadata.json"),
                 &mut on_progress,
             )
             .await?;
 
-            if root_files.is_empty() || root_files.iter().any(|p| p == "preprocess.json") {
-                let _ = download_hf_file(
-                    &client,
-                    id_str,
-                    repo,
-                    "preprocess.json",
-                    &target_dir.join("preprocess.json"),
-                    &mut on_progress,
-                )
-                .await;
-            }
-        }
-
-        ModelId::CamieTaggerV2 => {
-            let repo = "Camais03/camie-tagger-v2";
-            let root_files = list_hf_repo_files(&client, repo, None)
-                .await
-                .unwrap_or_default();
-
-            let onnx_remote = if root_files.is_empty()
-                || root_files.iter().any(|p| p == "camie-tagger-v2.onnx")
-            {
+            let onnx_remote = if root_files.iter().any(|p| p == "camie-tagger-v2.onnx") {
                 "camie-tagger-v2.onnx"
             } else if root_files
                 .iter()
@@ -740,26 +786,6 @@ where
                 &mut on_progress,
             )
             .await?;
-
-            let meta_remote = if root_files.is_empty()
-                || root_files
-                    .iter()
-                    .any(|p| p == "camie-tagger-v2-metadata.json")
-            {
-                "camie-tagger-v2-metadata.json"
-            } else {
-                "metadata.json"
-            };
-
-            download_hf_file(
-                &client,
-                id_str,
-                repo,
-                meta_remote,
-                &target_dir.join("camie-tagger-v2-metadata.json"),
-                &mut on_progress,
-            )
-            .await?;
         }
 
         ModelId::WdEva02LargeV3 => {
@@ -773,6 +799,16 @@ where
                 .iter()
                 .any(|p| p == "wd-eva02-large-tagger-v3-fp16.onnx")
             {
+                download_hf_file(
+                    &client,
+                    id_str,
+                    fp16_repo,
+                    "selected_tags.csv",
+                    &target_dir.join("selected_tags.csv"),
+                    &mut on_progress,
+                )
+                .await?;
+
                 download_onnx_with_optional_data(
                     &client,
                     id_str,
@@ -784,21 +820,19 @@ where
                     &mut on_progress,
                 )
                 .await?;
+            } else {
+                let repo = "SmilingWolf/wd-eva02-large-tagger-v3";
+                let root_files = list_hf_repo_files(&client, repo, None).await?;
 
                 download_hf_file(
                     &client,
                     id_str,
-                    fp16_repo,
+                    repo,
                     "selected_tags.csv",
                     &target_dir.join("selected_tags.csv"),
                     &mut on_progress,
                 )
                 .await?;
-            } else {
-                let repo = "SmilingWolf/wd-eva02-large-tagger-v3";
-                let root_files = list_hf_repo_files(&client, repo, None)
-                    .await
-                    .unwrap_or_default();
 
                 download_onnx_with_optional_data(
                     &client,
@@ -811,24 +845,34 @@ where
                     &mut on_progress,
                 )
                 .await?;
-
-                download_hf_file(
-                    &client,
-                    id_str,
-                    repo,
-                    "selected_tags.csv",
-                    &target_dir.join("selected_tags.csv"),
-                    &mut on_progress,
-                )
-                .await?;
             }
         }
 
         ModelId::CaformerB36 => {
             let repo = "TimeOfAnarchy/caformer-b36-dbv4-full-onnx-amp-fp16";
-            let root_files = list_hf_repo_files(&client, repo, None)
-                .await
-                .unwrap_or_default();
+            let root_files = list_hf_repo_files(&client, repo, None).await?;
+
+            if root_files.iter().any(|p| p == "preprocess.json") {
+                download_hf_file(
+                    &client,
+                    id_str,
+                    repo,
+                    "preprocess.json",
+                    &target_dir.join("preprocess.json"),
+                    &mut on_progress,
+                )
+                .await?;
+            }
+
+            download_hf_file(
+                &client,
+                id_str,
+                repo,
+                "selected_tags.csv",
+                &target_dir.join("selected_tags.csv"),
+                &mut on_progress,
+            )
+            .await?;
 
             download_onnx_with_optional_data(
                 &client,
@@ -841,28 +885,6 @@ where
                 &mut on_progress,
             )
             .await?;
-
-            download_hf_file(
-                &client,
-                id_str,
-                repo,
-                "selected_tags.csv",
-                &target_dir.join("selected_tags.csv"),
-                &mut on_progress,
-            )
-            .await?;
-
-            if root_files.is_empty() || root_files.iter().any(|p| p == "preprocess.json") {
-                let _ = download_hf_file(
-                    &client,
-                    id_str,
-                    repo,
-                    "preprocess.json",
-                    &target_dir.join("preprocess.json"),
-                    &mut on_progress,
-                )
-                .await;
-            }
         }
 
         ModelId::PpOcrV6s => {
@@ -1017,5 +1039,11 @@ mod tests {
         assert!(!ModelId::PixaiTaggerV1.is_installed(tmp.path()));
         std::fs::write(pixai_dir.join("model_fp16_mha.onnx"), vec![0u8; 17 * 1024 * 1024]).unwrap();
         assert!(ModelId::PixaiTaggerV1.is_installed(tmp.path()));
+
+        // Verify `.part` paths never collide between `.onnx` and `.onnx_data`
+        assert_ne!(
+            part_file_path(&giant_dir.join("vision_model_fp16.onnx")),
+            part_file_path(&giant_dir.join("vision_model_fp16.onnx_data"))
+        );
     }
 }
