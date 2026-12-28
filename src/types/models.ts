@@ -214,12 +214,21 @@ export interface SemanticReindexProgress {
   total: number;
 }
 
+export interface GpuVramInfoDto {
+  adapterName: string;
+  shortName: string;
+  totalVramBytes: number;
+  processVramBytes: number;
+  isUnifiedMemory: boolean;
+}
+
 export interface ModelInfoDto {
   id: string;
   role: "tagger" | "ocr" | "semantic" | string;
   name: string;
   description: string;
   approxSizeMb: number;
+  vramMb: number;
   vramHint: string;
   embeddingDim?: number | null;
   imageSize?: number | null;
@@ -236,6 +245,7 @@ export interface ModelsOverviewDto {
   totalImages: number;
   indexedForActiveTagger: number;
   indexedForActiveModel: number;
+  gpu?: GpuVramInfoDto | null;
   models: ModelInfoDto[];
 }
 

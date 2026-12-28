@@ -196,6 +196,13 @@ export const de: Record<string, string> = {
 
   "settings.engineLabel": "Aktive Inferenz-Engine:",
   "settings.freeVram": "GPU-VRAM freigeben",
+  "settings.vramBudgetLabel": "Geschätzter Peak-VRAM:",
+  "settings.vramLiveProcess": "Live belegt: {used} GB",
+  "settings.vramSharedTag": "Shared",
+  "settings.vramStatusGreen": "Läuft komplett im VRAM",
+  "settings.vramStatusAmber": "Enges VRAM-Budget",
+  "settings.vramStatusRed": "Überschreitet GPU-VRAM (Shared-RAM-Swapping, deutlich langsamer)",
+  "settings.vramAppOverhead": "App {vram}",
   "settings.chooseModelsDir": "Ordner wählen...",
   "settings.chooseModelsDirTitle": "Lokalen ONNX-Modellordner auswählen",
   "settings.modelsReady": "Bereit",

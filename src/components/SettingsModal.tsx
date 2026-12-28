@@ -78,6 +78,36 @@ function formatApproxSize(mb: number): string {
   return `~${mb} MB`;
 }
 
+const APP_VRAM_OVERHEAD_GB = 0.4;
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
+
+function shortBudgetModelName(id: string, fallback: string): string {
+  switch (id) {
+    case "pixai_v1":
+      return "PixAI v1.0";
+    case "camie_v2":
+      return "Camie v2";
+    case "wd_eva02_v3":
+      return "WD EVA02 v3";
+    case "caformer_b36":
+      return "CAFormer B36";
+    case "pp_ocrv6s":
+      return "OCR";
+    case "siglip2_giant":
+      return "SigLIP Giant";
+    case "siglip2_so400m_512":
+      return "SigLIP So400m 512";
+    case "siglip2_so400m":
+      return "SigLIP So400m";
+    case "siglip2_large":
+      return "SigLIP Large";
+    case "siglip2_base":
+      return "SigLIP Base";
+    default:
+      return fallback;
+  }
+}
+
 interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTab;
@@ -162,6 +192,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [reindexingSemantic, setReindexingSemantic] = useState(false);
   const [reindexProgress, setReindexProgress] =
     useState<SemanticReindexProgress | null>(null);
+  const [hoveredModelId, setHoveredModelId] = useState<string | null>(null);
 
   const [recomputing, setRecomputing] = useState(false);
   const [confirmClearDb, setConfirmClearDb] = useState(false);
@@ -353,6 +384,67 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const missingForActive = overview
     ? Math.max(0, overview.totalImages - overview.indexedForActiveModel)
     : 0;
+
+  // Peak VRAM budget calculation + real-time hover preview + DXGI traffic-light status
+  const ocrModelObj = coreModels.find((m) => m.id === "pp_ocrv6s") ?? coreModels[0];
+  const anyModelInstalled =
+    overview?.models.some((m) => m.installed) ?? false;
+  const hoveredModelObj = hoveredModelId
+    ? overview?.models.find((m) => m.id === hoveredModelId) ?? null
+    : null;
+
+  const baseTaggerObj = activeTaggerObj ?? taggerModels[taggerModels.length - 1];
+  const baseSemObj =
+    activeSemanticObj ?? semanticModels[semanticModels.length - 1];
+  const baseIncludeOcr = anyModelInstalled
+    ? Boolean(ocrModelObj?.installed)
+    : Boolean(ocrModelObj);
+
+  const effTaggerObj =
+    hoveredModelObj?.role === "tagger" ? hoveredModelObj : baseTaggerObj;
+  const effSemObj =
+    hoveredModelObj?.role === "semantic" ? hoveredModelObj : baseSemObj;
+  const effIncludeOcr =
+    hoveredModelObj?.role === "ocr" ? true : baseIncludeOcr;
+
+  const modelVramGb = (m?: ModelInfoDto | null) =>
+    m ? (m.vramMb || 0) / 1000 : 0;
+
+  const currentPeakGb =
+    modelVramGb(baseTaggerObj) +
+    modelVramGb(baseSemObj) +
+    (baseIncludeOcr ? modelVramGb(ocrModelObj) : 0) +
+    APP_VRAM_OVERHEAD_GB;
+
+  const previewPeakGb =
+    modelVramGb(effTaggerObj) +
+    modelVramGb(effSemObj) +
+    (effIncludeOcr ? modelVramGb(ocrModelObj) : 0) +
+    APP_VRAM_OVERHEAD_GB;
+
+  const hasHoverDelta = Math.abs(previewPeakGb - currentPeakGb) >= 0.05;
+  const effectivePeakGb = hasHoverDelta ? previewPeakGb : currentPeakGb;
+
+  const gpuInfo = overview?.gpu ?? null;
+  const gpuTotalGb =
+    gpuInfo && gpuInfo.totalVramBytes > 0
+      ? gpuInfo.totalVramBytes / BYTES_PER_GIB
+      : null;
+  const gpuProcessGb =
+    gpuInfo && gpuInfo.processVramBytes > 0
+      ? gpuInfo.processVramBytes / BYTES_PER_GIB
+      : null;
+
+  const vramRatio =
+    gpuTotalGb && gpuTotalGb > 0 ? effectivePeakGb / gpuTotalGb : null;
+  const vramTier: "green" | "amber" | "red" | "neutral" =
+    vramRatio === null
+      ? "neutral"
+      : vramRatio > 0.95
+      ? "red"
+      : vramRatio >= 0.75
+      ? "amber"
+      : "green";
 
   const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
     {
@@ -613,42 +705,255 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {tab === "models" && overview && (
               <div className="space-y-5">
-                {/* Engine & Models Directory Bar */}
-                <div className="p-3.5 rounded-lg bg-[#111113] border border-white/[0.06] space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-zinc-400">
-                      {t("settings.engineLabel")}{" "}
-                      <strong className="text-emerald-300">
-                        ONNX Runtime ({overview.activeProvider})
-                      </strong>
-                    </span>
-                    <button
-                      type="button"
-                      onClick={onUnloadVram}
-                      className="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 text-[11px] cursor-pointer"
-                    >
-                      {t("settings.freeVram")}
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 truncate">
-                      <HardDrive className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                      <span
-                        className="truncate font-mono"
-                        title={overview.modelsRoot}
-                      >
-                        {overview.modelsRoot}
-                      </span>
+                {/* Sticky Top Bar: Engine, Models Directory & Real-Time DXGI VRAM Budget */}
+                <div className="sticky -top-5 z-20 -mx-5 -mt-5 px-5 pt-4 pb-3.5 bg-[#17171a]/95 backdrop-blur-md border-b border-white/[0.08] shadow-[0_10px_28px_rgba(0,0,0,0.45)]">
+                  <div className="p-3.5 rounded-lg bg-[#111113] border border-white/[0.06] space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-zinc-400">
+                          {t("settings.engineLabel")}{" "}
+                          <strong className="text-emerald-300">
+                            ONNX Runtime ({overview.activeProvider})
+                          </strong>
+                        </span>
+                        {gpuProcessGb !== null && gpuProcessGb >= 0.05 && (
+                          <span className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.07] text-[10px] font-mono text-zinc-300">
+                            {t("settings.vramLiveProcess", {
+                              used: gpuProcessGb.toFixed(1),
+                            })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onUnloadVram}
+                          className="px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-300 text-[11px] cursor-pointer"
+                        >
+                          {t("settings.freeVram")}
+                        </button>
+                      </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handlePickModelsFolder}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 text-[11px] shrink-0 cursor-pointer"
-                    >
-                      <FolderOpen className="w-3 h-3 text-amber-400" />
-                      {t("settings.chooseModelsDir")}
-                    </button>
+
+                    {/* VRAM Budget Meter + Ampel + Breakdown */}
+                    <div className="pt-2 border-t border-white/[0.05] space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                          <span className="text-zinc-400">
+                            {t("settings.vramBudgetLabel")}
+                          </span>
+                          {hasHoverDelta ? (
+                            <span className="font-mono font-semibold text-zinc-100">
+                              <span className="text-zinc-400 font-normal">
+                                ~{currentPeakGb.toFixed(1)} GB
+                              </span>{" "}
+                              <span className="text-zinc-500">→</span>{" "}
+                              <span
+                                className={
+                                  vramTier === "red"
+                                    ? "text-rose-300"
+                                    : vramTier === "amber"
+                                    ? "text-amber-300"
+                                    : "text-emerald-300"
+                                }
+                              >
+                                ~{previewPeakGb.toFixed(1)} GB
+                              </span>
+                            </span>
+                          ) : (
+                            <span
+                              className={`font-mono font-semibold ${
+                                vramTier === "red"
+                                  ? "text-rose-300"
+                                  : vramTier === "amber"
+                                  ? "text-amber-300"
+                                  : vramTier === "green"
+                                  ? "text-emerald-300"
+                                  : "text-zinc-100"
+                              }`}
+                            >
+                              ~{currentPeakGb.toFixed(1)} GB
+                            </span>
+                          )}
+
+                          {gpuInfo && gpuTotalGb !== null && (
+                            <span
+                              className="font-mono text-zinc-400"
+                              title={gpuInfo.adapterName}
+                            >
+                              / {gpuTotalGb.toFixed(1)} GB ({gpuInfo.shortName}
+                              {gpuInfo.isUnifiedMemory
+                                ? ` · ${t("settings.vramSharedTag")}`
+                                : ""}
+                              )
+                            </span>
+                          )}
+                        </div>
+
+                        {vramTier !== "neutral" && (
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                              vramTier === "red"
+                                ? "text-rose-300"
+                                : vramTier === "amber"
+                                ? "text-amber-300"
+                                : "text-emerald-300"
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                vramTier === "red"
+                                  ? "bg-rose-400"
+                                  : vramTier === "amber"
+                                  ? "bg-amber-400"
+                                  : "bg-emerald-400"
+                              }`}
+                            />
+                            <span>
+                              {vramTier === "red"
+                                ? t("settings.vramStatusRed")
+                                : vramTier === "amber"
+                                ? t("settings.vramStatusAmber")
+                                : t("settings.vramStatusGreen")}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+
+                      {gpuTotalGb !== null && (
+                        <div className="relative h-2 w-full rounded-full bg-black/60 border border-white/[0.05] overflow-hidden">
+                          {/* Subtle 75% and 95% threshold tick marks */}
+                          <div
+                            style={{ left: "75%" }}
+                            className="pointer-events-none absolute inset-y-0 w-px bg-white/[0.10] z-10"
+                          />
+                          <div
+                            style={{ left: "95%" }}
+                            className="pointer-events-none absolute inset-y-0 w-px bg-white/[0.14] z-10"
+                          />
+
+                          {/* Ghost preview bar when hovering over a heavier model */}
+                          {hasHoverDelta && previewPeakGb > currentPeakGb && (
+                            <div
+                              style={{
+                                width: `${Math.min(
+                                  100,
+                                  (previewPeakGb / gpuTotalGb) * 100
+                                )}%`,
+                              }}
+                              className={`absolute inset-y-0 left-0 transition-all duration-150 opacity-35 ${
+                                vramTier === "red"
+                                  ? "bg-rose-400"
+                                  : vramTier === "amber"
+                                  ? "bg-amber-400"
+                                  : "bg-emerald-400"
+                              }`}
+                            />
+                          )}
+
+                          {/* Solid bar */}
+                          <div
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                ((hasHoverDelta && previewPeakGb < currentPeakGb
+                                  ? previewPeakGb
+                                  : currentPeakGb) /
+                                  gpuTotalGb) *
+                                  100
+                              )}%`,
+                            }}
+                            className={`h-full rounded-full transition-all duration-150 ${
+                              vramTier === "red"
+                                ? "bg-rose-500"
+                                : vramTier === "amber"
+                                ? "bg-amber-400"
+                                : "bg-emerald-400"
+                            }`}
+                          />
+                        </div>
+                      )}
+
+                      {/* Component breakdown formula */}
+                      <div className="text-[11px] font-mono text-zinc-400 flex items-center gap-1 flex-wrap">
+                        {effTaggerObj && (
+                          <span
+                            className={
+                              hoveredModelObj?.role === "tagger" &&
+                              hoveredModelObj.id !== baseTaggerObj?.id
+                                ? "text-indigo-300 font-semibold"
+                                : "text-zinc-300"
+                            }
+                          >
+                            {shortBudgetModelName(
+                              effTaggerObj.id,
+                              effTaggerObj.name
+                            )}{" "}
+                            {modelVramGb(effTaggerObj).toFixed(1)}
+                          </span>
+                        )}
+                        {effSemObj && (
+                          <>
+                            <span className="text-zinc-600">+</span>
+                            <span
+                              className={
+                                hoveredModelObj?.role === "semantic" &&
+                                hoveredModelObj.id !== baseSemObj?.id
+                                  ? "text-purple-300 font-semibold"
+                                  : "text-zinc-300"
+                              }
+                            >
+                              {shortBudgetModelName(
+                                effSemObj.id,
+                                effSemObj.name
+                              )}{" "}
+                              {modelVramGb(effSemObj).toFixed(1)}
+                            </span>
+                          </>
+                        )}
+                        {effIncludeOcr && ocrModelObj && (
+                          <>
+                            <span className="text-zinc-600">+</span>
+                            <span
+                              className={
+                                hoveredModelObj?.role === "ocr" &&
+                                !baseIncludeOcr
+                                  ? "text-sky-300 font-semibold"
+                                  : "text-zinc-400"
+                              }
+                            >
+                              OCR {modelVramGb(ocrModelObj).toFixed(1)}
+                            </span>
+                          </>
+                        )}
+                        <span className="text-zinc-600">+</span>
+                        <span className="text-zinc-500">
+                          {t("settings.vramAppOverhead", {
+                            vram: `${APP_VRAM_OVERHEAD_GB.toFixed(1)} GB`,
+                          })}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-white/[0.05] flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-[11px] text-zinc-400 truncate">
+                        <HardDrive className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                        <span
+                          className="truncate font-mono"
+                          title={overview.modelsRoot}
+                        >
+                          {overview.modelsRoot}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handlePickModelsFolder}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white/[0.06] hover:bg-white/[0.1] text-zinc-200 text-[11px] shrink-0 cursor-pointer"
+                      >
+                        <FolderOpen className="w-3 h-3 text-amber-400" />
+                        {t("settings.chooseModelsDir")}
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -691,6 +996,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div
                           key={m.id}
+                          onMouseEnter={() => setHoveredModelId(m.id)}
+                          onMouseLeave={() =>
+                            setHoveredModelId((cur) =>
+                              cur === m.id ? null : cur
+                            )
+                          }
                           onClick={() => {
                             if (
                               m.installed &&
@@ -987,6 +1298,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div
                           key={m.id}
+                          onMouseEnter={() => setHoveredModelId(m.id)}
+                          onMouseLeave={() =>
+                            setHoveredModelId((cur) =>
+                              cur === m.id ? null : cur
+                            )
+                          }
                           className="p-3 rounded-lg bg-white/[0.03] border border-white/[0.05] space-y-2"
                         >
                           <div className="flex items-start justify-between gap-3">
@@ -1110,6 +1427,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       return (
                         <div
                           key={m.id}
+                          onMouseEnter={() => setHoveredModelId(m.id)}
+                          onMouseLeave={() =>
+                            setHoveredModelId((cur) =>
+                              cur === m.id ? null : cur
+                            )
+                          }
                           onClick={() => {
                             if (
                               m.installed &&

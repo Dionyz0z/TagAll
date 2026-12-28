@@ -194,5 +194,5 @@ export const api = {
     invoke<number>("reindex_tagger_tags", { forceAll }),
   reindexSemanticEmbeddings: (forceAll = false) =>
     invoke<number>("reindex_semantic_embeddings", { forceAll }),
-  unloadVramModels: () => invoke<void>("unload_vram_models"),
+  unloadVramModels: () => invoke<ModelsOverviewDto>("unload_vram_models"),
 };

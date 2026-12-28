@@ -1,5 +1,6 @@
 pub mod caformer;
 pub mod concepts;
+pub mod gpu_info;
 pub mod model_manager;
 pub mod pp_ocr;
 pub mod siglip2;
@@ -50,6 +51,10 @@ fn get_ort_env() -> Result<&'static Environment> {
 }
 
 fn try_build_gpu_session(env: &Environment, model_path: &Path) -> Result<Session> {
+    let dml = match crate::ai::gpu_info::query_dxgi_gpu_vram() {
+        Some(gpu) => DirectML::default().with_device_id(gpu.device_id),
+        None => DirectML::default(),
+    };
     let session = Session::builder(env)
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -58,7 +63,7 @@ fn try_build_gpu_session(env: &Environment, model_path: &Path) -> Result<Session
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .with_parallel_execution(false)
         .map_err(|e| anyhow::anyhow!("{e}"))?
-        .with_execution_providers([DirectML::default().build(), CPU::default().build()])
+        .with_execution_providers([dml.build(), CPU::default().build()])
         .map_err(|e| anyhow::anyhow!("{e}"))?
         .commit_from_file(model_path)
         .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -81,7 +86,7 @@ pub fn build_ort_session(model_path: &Path, prefer_gpu: bool) -> Result<(Session
     let env = get_ort_env()?;
     if prefer_gpu {
         if let Ok(session) = try_build_gpu_session(env, model_path) {
-            return Ok((session, "DirectML (GPU)".to_string()));
+            return Ok((session, "DirectML · GPU".to_string()));
         }
     }
 
@@ -136,7 +141,7 @@ impl AiRuntime {
             pp_ocr: None,
             last_used: Instant::now(),
             active_provider: if prefer_gpu {
-                "DirectML (Ready)".to_string()
+                "DirectML · Ready".to_string()
             } else {
                 "CPU".to_string()
             },
@@ -202,6 +207,9 @@ impl AiRuntime {
         self.caformer = None;
         self.siglip2 = None;
         self.pp_ocr = None;
+        if self.prefer_gpu {
+            self.active_provider = "DirectML · Ready".to_string();
+        }
     }
 
     pub fn unload_if_idle(&mut self, max_idle_secs: u64) -> bool {

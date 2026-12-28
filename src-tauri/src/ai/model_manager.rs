@@ -197,6 +197,21 @@ impl ModelId {
         }
     }
 
+    pub fn approx_vram_mb(&self) -> u32 {
+        match self {
+            ModelId::PixaiTaggerV1 => 3000,
+            ModelId::CamieTaggerV2 => 1800,
+            ModelId::WdEva02LargeV3 => 1300,
+            ModelId::CaformerB36 => 900,
+            ModelId::PpOcrV6s => 400,
+            ModelId::Siglip2Giant => 7200,
+            ModelId::Siglip2So400m512 => 5000,
+            ModelId::Siglip2So400m => 4200,
+            ModelId::Siglip2Large => 3300,
+            ModelId::Siglip2Base => 1500,
+        }
+    }
+
     pub fn vram_hint(&self) -> &'static str {
         // Real DirectML Windows DX12 loaded GPU VRAM (FP16 weights + DirectML execution workspaces)
         match self {
@@ -337,6 +352,7 @@ pub struct ModelInfoDto {
     pub name: String,
     pub description: String,
     pub approx_size_mb: u32,
+    pub vram_mb: u32,
     pub vram_hint: String,
     pub embedding_dim: Option<usize>,
     pub image_size: Option<u32>,
@@ -372,6 +388,7 @@ pub fn list_models_status(
                 name: m.display_name().to_string(),
                 description: m.description().to_string(),
                 approx_size_mb: m.approx_size_mb(),
+                vram_mb: m.approx_vram_mb(),
                 vram_hint: m.vram_hint().to_string(),
                 embedding_dim: m.embedding_dim(),
                 image_size: m.model_image_size(),

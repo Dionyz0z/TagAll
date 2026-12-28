@@ -196,6 +196,13 @@ export const en: Record<string, string> = {
 
   "settings.engineLabel": "Active inference engine:",
   "settings.freeVram": "Free GPU VRAM",
+  "settings.vramBudgetLabel": "Estimated peak VRAM:",
+  "settings.vramLiveProcess": "Live process: {used} GB",
+  "settings.vramSharedTag": "Shared",
+  "settings.vramStatusGreen": "Fits completely in VRAM",
+  "settings.vramStatusAmber": "Tight VRAM budget",
+  "settings.vramStatusRed": "Exceeds GPU VRAM (shared RAM swapping, much slower)",
+  "settings.vramAppOverhead": "App {vram}",
   "settings.chooseModelsDir": "Choose folder...",
   "settings.chooseModelsDirTitle": "Select local ONNX models folder",
   "settings.modelsReady": "Ready",

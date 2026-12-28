@@ -5061,6 +5061,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "webp",
+ "windows",
 ]
 
 [[package]]

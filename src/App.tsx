@@ -507,9 +507,19 @@ export const App: React.FC = () => {
   };
 
   const handleUnloadVram = useCallback(async () => {
-    await api.unloadVramModels();
+    const updated = await api.unloadVramModels();
+    setModelsOverview(updated);
     showToast(t("settings.modelsVramFreed"));
   }, [showToast, t]);
+
+  useEffect(() => {
+    if (showSettings) {
+      api
+        .getModelsOverview()
+        .then(setModelsOverview)
+        .catch(() => {});
+    }
+  }, [showSettings]);
 
   const handleSelectImage = (img: ImageSummary, multiToggle: boolean) => {
     if (multiToggle) {

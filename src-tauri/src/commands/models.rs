@@ -1,5 +1,6 @@
 use crate::ai::{
     concepts::count_ocr_alnum_chars,
+    gpu_info::{query_dxgi_gpu_vram, GpuVramInfoDto},
     model_manager::{download_model_bundle, list_models_status, ModelId, ModelInfoDto},
     worker::{persist_semantic_only, persist_tagger_only},
 };
@@ -22,6 +23,7 @@ pub struct ModelsOverviewDto {
     pub total_images: i64,
     pub indexed_for_active_tagger: i64,
     pub indexed_for_active_model: i64,
+    pub gpu: Option<GpuVramInfoDto>,
     pub models: Vec<ModelInfoDto>,
 }
 
@@ -93,6 +95,7 @@ fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, Strin
         .copied()
         .unwrap_or(0);
     let models = list_models_status(&root, &indexed_by_model);
+    let gpu = query_dxgi_gpu_vram();
 
     Ok(ModelsOverviewDto {
         models_root: root.to_string_lossy().to_string(),
@@ -102,6 +105,7 @@ fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, Strin
         total_images,
         indexed_for_active_tagger,
         indexed_for_active_model,
+        gpu,
         models,
     })
 }
@@ -453,7 +457,7 @@ pub async fn reindex_semantic_embeddings(
 }
 
 #[tauri::command]
-pub fn unload_vram_models(state: State<'_, Arc<SharedState>>) -> Result<(), String> {
+pub fn unload_vram_models(state: State<'_, Arc<SharedState>>) -> Result<ModelsOverviewDto, String> {
     state.ai.lock().unload_all();
-    Ok(())
+    build_models_overview(&state)
 }
