@@ -51,8 +51,8 @@ fn get_ort_env() -> Result<&'static Environment> {
 }
 
 fn try_build_gpu_session(env: &Environment, model_path: &Path) -> Result<Session> {
-    let dml = match crate::ai::gpu_info::query_dxgi_gpu_vram() {
-        Some(gpu) => DirectML::default().with_device_id(gpu.device_id),
+    let dml = match crate::ai::gpu_info::preferred_directml_device_id() {
+        Some(device_id) => DirectML::default().with_device_id(device_id),
         None => DirectML::default(),
     };
     let session = Session::builder(env)

@@ -174,6 +174,7 @@ export interface WorkerProgressPayload {
   stats: QueueStats;
   activeImageId?: number | null;
   activeProvider: string;
+  gpu?: GpuVramInfoDto | null;
 }
 
 export interface RenameOptions {
@@ -217,8 +218,10 @@ export interface SemanticReindexProgress {
 export interface GpuVramInfoDto {
   adapterName: string;
   shortName: string;
-  totalVramBytes: number;
-  processVramBytes: number;
+  totalBytes: number;
+  appUsedBytes: number;
+  systemUsedBytes: number;
+  otherAppsBytes: number;
   isUnifiedMemory: boolean;
 }
 

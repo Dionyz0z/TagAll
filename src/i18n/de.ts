@@ -41,6 +41,8 @@ export const de: Record<string, string> = {
   "sidebar.failedStatsTitle": "Klicken, um fehlgeschlagene Bilder anzuzeigen",
   "sidebar.freeVram": "VRAM frei",
   "sidebar.freeVramTitle": "KI-Modelle aus dem GPU-VRAM entladen",
+  "sidebar.vramReadout": "VRAM {used} / {total} GB",
+  "sidebar.vramTooltip": "{gpu}\nGesamt: {system} / {total} GB\nTagAll: {app} GB\nAndere Apps: {other} GB\nFrei: {free} GB",
   "sidebar.toggleLeft": "Linke Seitenleiste ein-/ausblenden (Ctrl+B)",
   "sidebar.toggleRight": "Rechten Inspector ein-/ausblenden (Ctrl+I)",
 
@@ -196,8 +198,9 @@ export const de: Record<string, string> = {
 
   "settings.engineLabel": "Aktive Inferenz-Engine:",
   "settings.freeVram": "GPU-VRAM freigeben",
-  "settings.vramBudgetLabel": "Geschätzter Peak-VRAM:",
-  "settings.vramLiveProcess": "Live belegt: {used} GB",
+  "settings.vramBudgetLabel": "Geschätzter Gesamt-VRAM:",
+  "settings.vramLiveSummary": "Live: {system} / {total} GB (TagAll {app} GB)",
+  "settings.vramOtherApps": "Andere Apps {vram}",
   "settings.vramSharedTag": "Shared",
   "settings.vramStatusGreen": "Läuft komplett im VRAM",
   "settings.vramStatusAmber": "Enges VRAM-Budget",

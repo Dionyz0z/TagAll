@@ -1,5 +1,9 @@
 use crate::ai::{
-    caformer::CaformerOutput, model_manager::ModelId, siglip2::ZeroShotPrediction, ImageAiAnalysis,
+    caformer::CaformerOutput,
+    gpu_info::GpuVramInfoDto,
+    model_manager::ModelId,
+    siglip2::ZeroShotPrediction,
+    ImageAiAnalysis,
 };
 use crate::db::{
     classify_tag_status, ensure_tag, get_queue_stats, load_tag_rules, load_tag_thresholds,
@@ -23,6 +27,7 @@ pub struct WorkerProgressPayload {
     pub stats: QueueStats,
     pub active_image_id: Option<i64>,
     pub active_provider: String,
+    pub gpu: Option<GpuVramInfoDto>,
 }
 
 fn persist_analysis(
@@ -331,6 +336,8 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
             );
         }
 
+        let mut last_emitted_vram: Option<(u64, u64)> = None;
+
         loop {
             // Check if worker is paused (e.g. during database reset) or if any model is installed
             let is_paused = state.worker_paused.load(Ordering::SeqCst);
@@ -371,9 +378,41 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
 
             let Some((image_id, file_path, auto_rename, rename_template)) = next_job else {
                 // Unload ONNX sessions from GPU VRAM after 90s idle
-                {
+                let unloaded = {
                     let mut ai = state.ai.lock();
-                    ai.unload_if_idle(90);
+                    ai.unload_if_idle(90)
+                };
+                if unloaded {
+                    let stats = {
+                        let conn = state.db.lock();
+                        get_queue_stats(&conn).unwrap_or_default()
+                    };
+                    let prov = state.ai.lock().active_provider().to_string();
+                    let gpu = state.sample_gpu_vram();
+                    if let Some(ref g) = gpu {
+                        last_emitted_vram = Some((g.system_used_bytes, g.app_used_bytes));
+                    }
+                    let _ = app.emit(
+                        "tagging://progress",
+                        WorkerProgressPayload {
+                            stats,
+                            active_image_id: None,
+                            active_provider: prov,
+                            gpu,
+                        },
+                    );
+                } else if let Some(gpu) = state.sample_gpu_vram() {
+                    let changed = match last_emitted_vram {
+                        None => true,
+                        Some((prev_sys, prev_app)) => {
+                            gpu.system_used_bytes.abs_diff(prev_sys) >= 24 * 1024 * 1024
+                                || gpu.app_used_bytes.abs_diff(prev_app) >= 16 * 1024 * 1024
+                        }
+                    };
+                    if changed {
+                        last_emitted_vram = Some((gpu.system_used_bytes, gpu.app_used_bytes));
+                        let _ = app.emit("gpu://vram-updated", gpu);
+                    }
                 }
                 tokio::select! {
                     _ = state.worker_wake.notified() => {},
@@ -394,12 +433,17 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
                     })
                 };
                 let prov = state.ai.lock().active_provider().to_string();
+                let gpu = state.sample_gpu_vram();
+                if let Some(ref g) = gpu {
+                    last_emitted_vram = Some((g.system_used_bytes, g.app_used_bytes));
+                }
                 let _ = app.emit(
                     "tagging://progress",
                     WorkerProgressPayload {
                         stats,
                         active_image_id: Some(image_id),
                         active_provider: prov,
+                        gpu,
                     },
                 );
             }
@@ -466,12 +510,17 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
                     get_queue_stats(&conn).unwrap_or_default()
                 };
                 let prov = state.ai.lock().active_provider().to_string();
+                let gpu = state.sample_gpu_vram();
+                if let Some(ref g) = gpu {
+                    last_emitted_vram = Some((g.system_used_bytes, g.app_used_bytes));
+                }
                 let _ = app.emit(
                     "tagging://progress",
                     WorkerProgressPayload {
                         stats,
                         active_image_id: None,
                         active_provider: prov,
+                        gpu,
                     },
                 );
             }

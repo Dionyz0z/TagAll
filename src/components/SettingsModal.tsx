@@ -410,41 +410,98 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const modelVramGb = (m?: ModelInfoDto | null) =>
     m ? (m.vramMb || 0) / 1000 : 0;
 
-  const currentPeakGb =
+  const gpuInfo = overview?.gpu ?? null;
+  const gpuTotalGb =
+    gpuInfo && gpuInfo.totalBytes > 0
+      ? gpuInfo.totalBytes / BYTES_PER_GIB
+      : null;
+  const gpuSystemGb =
+    gpuInfo && gpuTotalGb !== null
+      ? Math.max(0, gpuInfo.systemUsedBytes / BYTES_PER_GIB)
+      : null;
+  const gpuAppGb =
+    gpuInfo && gpuTotalGb !== null
+      ? Math.max(0, gpuInfo.appUsedBytes / BYTES_PER_GIB)
+      : null;
+  const gpuOtherAppsGb =
+    gpuInfo && gpuTotalGb !== null
+      ? Math.max(0, gpuInfo.otherAppsBytes / BYTES_PER_GIB)
+      : 0;
+  const gpuFreeGb =
+    gpuTotalGb !== null && gpuSystemGb !== null
+      ? Math.max(0, gpuTotalGb - gpuSystemGb)
+      : null;
+
+  const tagallCurrentPeakGb =
     modelVramGb(baseTaggerObj) +
     modelVramGb(baseSemObj) +
     (baseIncludeOcr ? modelVramGb(ocrModelObj) : 0) +
     APP_VRAM_OVERHEAD_GB;
 
-  const previewPeakGb =
+  const tagallPreviewPeakGb =
     modelVramGb(effTaggerObj) +
     modelVramGb(effSemObj) +
     (effIncludeOcr ? modelVramGb(ocrModelObj) : 0) +
     APP_VRAM_OVERHEAD_GB;
 
+  const currentPeakGb = gpuOtherAppsGb + tagallCurrentPeakGb;
+  const previewPeakGb = gpuOtherAppsGb + tagallPreviewPeakGb;
+
   const hasHoverDelta = Math.abs(previewPeakGb - currentPeakGb) >= 0.05;
   const effectivePeakGb = hasHoverDelta ? previewPeakGb : currentPeakGb;
-
-  const gpuInfo = overview?.gpu ?? null;
-  const gpuTotalGb =
-    gpuInfo && gpuInfo.totalVramBytes > 0
-      ? gpuInfo.totalVramBytes / BYTES_PER_GIB
-      : null;
-  const gpuProcessGb =
-    gpuInfo && gpuInfo.processVramBytes > 0
-      ? gpuInfo.processVramBytes / BYTES_PER_GIB
-      : null;
 
   const vramRatio =
     gpuTotalGb && gpuTotalGb > 0 ? effectivePeakGb / gpuTotalGb : null;
   const vramTier: "green" | "amber" | "red" | "neutral" =
     vramRatio === null
       ? "neutral"
-      : vramRatio > 0.95
+      : vramRatio >= 0.9
       ? "red"
       : vramRatio >= 0.75
       ? "amber"
       : "green";
+
+  const otherAppsBarPct =
+    gpuTotalGb && gpuTotalGb > 0
+      ? Math.min(100, (gpuOtherAppsGb / gpuTotalGb) * 100)
+      : 0;
+  const solidTagallPeakGb =
+    hasHoverDelta && tagallPreviewPeakGb < tagallCurrentPeakGb
+      ? tagallPreviewPeakGb
+      : tagallCurrentPeakGb;
+  const solidTagallBarPct =
+    gpuTotalGb && gpuTotalGb > 0
+      ? Math.min(
+          Math.max(0, 100 - otherAppsBarPct),
+          (solidTagallPeakGb / gpuTotalGb) * 100
+        )
+      : 0;
+  const ghostDeltaBarPct =
+    hasHoverDelta &&
+    tagallPreviewPeakGb > tagallCurrentPeakGb &&
+    gpuTotalGb &&
+    gpuTotalGb > 0
+      ? Math.min(
+          Math.max(0, 100 - otherAppsBarPct - solidTagallBarPct),
+          ((tagallPreviewPeakGb - tagallCurrentPeakGb) / gpuTotalGb) * 100
+        )
+      : 0;
+
+  const vramTooltipText =
+    gpuInfo &&
+    gpuTotalGb !== null &&
+    gpuSystemGb !== null &&
+    gpuAppGb !== null &&
+    gpuFreeGb !== null
+      ? t("sidebar.vramTooltip", {
+          gpu: gpuInfo.adapterName,
+          system: gpuSystemGb.toFixed(2),
+          total: gpuTotalGb.toFixed(2),
+          app: gpuAppGb.toFixed(2),
+          other: gpuOtherAppsGb.toFixed(2),
+          free: gpuFreeGb.toFixed(2),
+        })
+      : undefined;
 
   const tabs: { id: SettingsTab; label: string; icon: React.ReactNode }[] = [
     {
@@ -716,13 +773,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             ONNX Runtime ({overview.activeProvider})
                           </strong>
                         </span>
-                        {gpuProcessGb !== null && gpuProcessGb >= 0.05 && (
-                          <span className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.07] text-[10px] font-mono text-zinc-300">
-                            {t("settings.vramLiveProcess", {
-                              used: gpuProcessGb.toFixed(1),
-                            })}
-                          </span>
-                        )}
+                        {gpuSystemGb !== null &&
+                          gpuTotalGb !== null &&
+                          gpuAppGb !== null && (
+                            <span
+                              title={vramTooltipText}
+                              className="px-1.5 py-0.5 rounded bg-white/[0.05] border border-white/[0.07] text-[10px] font-mono text-zinc-300"
+                            >
+                              {t("settings.vramLiveSummary", {
+                                system: gpuSystemGb.toFixed(1),
+                                total: gpuTotalGb.toFixed(1),
+                                app: gpuAppGb.toFixed(1),
+                              })}
+                            </span>
+                          )}
                       </div>
                       <div className="flex items-center gap-1.5">
                         <button
@@ -735,8 +799,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
                     </div>
 
-                    {/* VRAM Budget Meter + Ampel + Breakdown */}
-                    <div className="pt-2 border-t border-white/[0.05] space-y-1.5">
+                    {/* VRAM Budget Meter + Two-Segment Bar (Other Apps + TagAll) + Ampel + Breakdown */}
+                    <div
+                      title={vramTooltipText}
+                      className="pt-2 border-t border-white/[0.05] space-y-1.5"
+                    >
                       <div className="flex items-center justify-between gap-2 flex-wrap">
                         <div className="flex items-center gap-1.5 flex-wrap text-xs">
                           <span className="text-zinc-400">
@@ -821,75 +888,93 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       </div>
 
                       {gpuTotalGb !== null && (
-                        <div className="relative h-2 w-full rounded-full bg-black/60 border border-white/[0.05] overflow-hidden">
-                          {/* Subtle 75% and 95% threshold tick marks */}
+                        <div className="relative h-2 w-full rounded-full bg-black/60 border border-white/[0.05] overflow-hidden flex">
+                          {/* Subtle 75% and 90% threshold tick marks */}
                           <div
                             style={{ left: "75%" }}
-                            className="pointer-events-none absolute inset-y-0 w-px bg-white/[0.10] z-10"
+                            className="pointer-events-none absolute inset-y-0 w-px bg-white/[0.12] z-10"
                           />
                           <div
-                            style={{ left: "95%" }}
-                            className="pointer-events-none absolute inset-y-0 w-px bg-white/[0.14] z-10"
+                            style={{ left: "90%" }}
+                            className="pointer-events-none absolute inset-y-0 w-px bg-white/[0.16] z-10"
                           />
 
-                          {/* Ghost preview bar when hovering over a heavier model */}
-                          {hasHoverDelta && previewPeakGb > currentPeakGb && (
+                          {/* Left Gray segment: Windows & Other Apps live VRAM */}
+                          {otherAppsBarPct > 0.2 && (
                             <div
-                              style={{
-                                width: `${Math.min(
-                                  100,
-                                  (previewPeakGb / gpuTotalGb) * 100
-                                )}%`,
-                              }}
-                              className={`absolute inset-y-0 left-0 transition-all duration-150 opacity-35 ${
-                                vramTier === "red"
-                                  ? "bg-rose-400"
-                                  : vramTier === "amber"
-                                  ? "bg-amber-400"
-                                  : "bg-emerald-400"
-                              }`}
+                              style={{ width: `${otherAppsBarPct}%` }}
+                              className="h-full bg-zinc-500/85 transition-all duration-150 shrink-0"
                             />
                           )}
 
-                          {/* Solid bar */}
+                          {/* Right Colored segment: TagAll selected presets + App overhead */}
                           <div
-                            style={{
-                              width: `${Math.min(
-                                100,
-                                ((hasHoverDelta && previewPeakGb < currentPeakGb
-                                  ? previewPeakGb
-                                  : currentPeakGb) /
-                                  gpuTotalGb) *
-                                  100
-                              )}%`,
-                            }}
-                            className={`h-full rounded-full transition-all duration-150 ${
+                            style={{ width: `${solidTagallBarPct}%` }}
+                            className={`h-full transition-all duration-150 shrink-0 ${
                               vramTier === "red"
                                 ? "bg-rose-500"
                                 : vramTier === "amber"
                                 ? "bg-amber-400"
-                                : "bg-emerald-400"
+                                : "bg-blue-400"
                             }`}
                           />
+
+                          {/* Ghost preview delta when hovering over a heavier model */}
+                          {ghostDeltaBarPct > 0 && (
+                            <div
+                              style={{ width: `${ghostDeltaBarPct}%` }}
+                              className={`h-full transition-all duration-150 opacity-40 shrink-0 ${
+                                vramTier === "red"
+                                  ? "bg-rose-400"
+                                  : vramTier === "amber"
+                                  ? "bg-amber-400"
+                                  : "bg-blue-400"
+                              }`}
+                            />
+                          )}
                         </div>
                       )}
 
                       {/* Component breakdown formula */}
                       <div className="text-[11px] font-mono text-zinc-400 flex items-center gap-1 flex-wrap">
+                        {gpuInfo && gpuOtherAppsGb >= 0.05 && (
+                          <>
+                            <span className="inline-flex items-center gap-1 text-zinc-400">
+                              <span className="w-1.5 h-1.5 rounded-[2px] bg-zinc-500 inline-block shrink-0" />
+                              <span>
+                                {t("settings.vramOtherApps", {
+                                  vram: gpuOtherAppsGb.toFixed(1),
+                                })}
+                              </span>
+                            </span>
+                            <span className="text-zinc-600">+</span>
+                          </>
+                        )}
                         {effTaggerObj && (
                           <span
-                            className={
+                            className={`inline-flex items-center gap-1 ${
                               hoveredModelObj?.role === "tagger" &&
                               hoveredModelObj.id !== baseTaggerObj?.id
                                 ? "text-indigo-300 font-semibold"
                                 : "text-zinc-300"
-                            }
+                            }`}
                           >
-                            {shortBudgetModelName(
-                              effTaggerObj.id,
-                              effTaggerObj.name
-                            )}{" "}
-                            {modelVramGb(effTaggerObj).toFixed(1)}
+                            <span
+                              className={`w-1.5 h-1.5 rounded-[2px] inline-block shrink-0 ${
+                                vramTier === "red"
+                                  ? "bg-rose-500"
+                                  : vramTier === "amber"
+                                  ? "bg-amber-400"
+                                  : "bg-blue-400"
+                              }`}
+                            />
+                            <span>
+                              {shortBudgetModelName(
+                                effTaggerObj.id,
+                                effTaggerObj.name
+                              )}{" "}
+                              {modelVramGb(effTaggerObj).toFixed(1)}
+                            </span>
                           </span>
                         )}
                         {effSemObj && (

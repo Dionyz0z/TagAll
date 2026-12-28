@@ -14,6 +14,7 @@ import type {
   DownloadProgressEvent,
   FolderRecord,
   FolderScanProgressEvent,
+  GpuVramInfoDto,
   ImageDetail,
   ImageSummary,
   ModelsOverviewDto,
@@ -375,6 +376,12 @@ export const App: React.FC = () => {
         });
     setImages(res.images);
     setMissingEmbeddings(res.missingEmbeddings);
+    if (res.semanticActive) {
+      api
+        .getModelsOverview()
+        .then(setModelsOverview)
+        .catch(() => {});
+    }
 
     if (res.semanticError) {
       if (lastSemanticErrorRef.current !== res.semanticError) {
@@ -425,7 +432,18 @@ export const App: React.FC = () => {
       listen<WorkerProgressPayload>("tagging://progress", (ev) => {
         setQueueStats(ev.payload.stats);
         setModelsOverview((prev) =>
-          prev ? { ...prev, activeProvider: ev.payload.activeProvider } : prev
+          prev
+            ? {
+                ...prev,
+                activeProvider: ev.payload.activeProvider,
+                gpu: ev.payload.gpu ?? prev.gpu,
+              }
+            : prev
+        );
+      }),
+      listen<GpuVramInfoDto>("gpu://vram-updated", (ev) => {
+        setModelsOverview((prev) =>
+          prev ? { ...prev, gpu: ev.payload } : prev
         );
       }),
       listen<number>("tagging://image-updated", (ev) => {
@@ -911,7 +929,10 @@ export const App: React.FC = () => {
                 }
               }}
               queueStats={queueStats}
-              activeProvider={modelsOverview?.activeProvider || "DirectML"}
+              activeProvider={
+                modelsOverview?.activeProvider || "DirectML · Ready"
+              }
+              gpuInfo={modelsOverview?.gpu ?? null}
               onQueueUntagged={async () => {
                 if (installedModelsCount === 0) {
                   setSettingsTab("models");

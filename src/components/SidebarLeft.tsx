@@ -23,6 +23,7 @@ import { useI18n } from "../i18n";
 import type {
   FolderRecord,
   FolderScanProgressEvent,
+  GpuVramInfoDto,
   QueueStats,
   SmartView,
   TagCount,
@@ -58,6 +59,7 @@ interface SidebarLeftProps {
   onBlacklistTag?: (tagName: string) => Promise<void>;
   queueStats: QueueStats;
   activeProvider: string;
+  gpuInfo?: GpuVramInfoDto | null;
   onQueueUntagged: () => void;
   onCancelQueue: () => void;
   onUnloadVram: () => void;
@@ -87,6 +89,7 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
   onBlacklistTag,
   queueStats,
   activeProvider,
+  gpuInfo = null,
   onQueueUntagged,
   onCancelQueue,
   onUnloadVram,
@@ -187,6 +190,47 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
           Math.round((scanProgress.processed / scanProgress.total) * 100)
         )
       : null;
+
+  const BYTES_PER_GIB = 1024 * 1024 * 1024;
+  const vramTotalGb =
+    gpuInfo && gpuInfo.totalBytes > 0
+      ? gpuInfo.totalBytes / BYTES_PER_GIB
+      : null;
+  const vramSystemGb =
+    gpuInfo && vramTotalGb !== null
+      ? Math.max(0, gpuInfo.systemUsedBytes / BYTES_PER_GIB)
+      : null;
+  const vramAppGb =
+    gpuInfo && vramTotalGb !== null
+      ? Math.max(0, gpuInfo.appUsedBytes / BYTES_PER_GIB)
+      : null;
+  const vramOtherGb =
+    gpuInfo && vramTotalGb !== null
+      ? Math.max(0, gpuInfo.otherAppsBytes / BYTES_PER_GIB)
+      : null;
+  const vramFreeGb =
+    vramTotalGb !== null && vramSystemGb !== null
+      ? Math.max(0, vramTotalGb - vramSystemGb)
+      : null;
+
+  const vramSystemPct =
+    vramSystemGb !== null && vramTotalGb !== null && vramTotalGb > 0
+      ? Math.min(100, (vramSystemGb / vramTotalGb) * 100)
+      : 0;
+  const vramOtherPct =
+    vramOtherGb !== null && vramTotalGb !== null && vramTotalGb > 0
+      ? Math.min(100, (vramOtherGb / vramTotalGb) * 100)
+      : 0;
+  const vramAppPct =
+    vramAppGb !== null && vramTotalGb !== null && vramTotalGb > 0
+      ? Math.min(Math.max(0, 100 - vramOtherPct), (vramAppGb / vramTotalGb) * 100)
+      : 0;
+  const vramAppBarColor =
+    vramSystemPct >= 90
+      ? "bg-rose-500"
+      : vramSystemPct >= 75
+      ? "bg-amber-400"
+      : "bg-blue-400";
 
   return (
     <aside
@@ -477,8 +521,9 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
         </div>
       </div>
 
-      {/* Bottom Manual Tagger Worker Status + Quick Free VRAM Button */}
-      <div className="p-3 border-t border-white/[0.06] bg-[#141416] text-xs space-y-1.5 shrink-0">
+      {/* Bottom Manual Tagger Worker Status + Live DXGI VRAM Bar & Free VRAM Button */}
+      <div className="px-3 py-2.5 border-t border-white/[0.06] bg-[#141416] text-xs space-y-1.5 shrink-0">
+        {/* Row 1: Worker Status + Queue/Stop Action */}
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="text-[12px] font-medium text-zinc-300 flex items-center gap-1.5 truncate">
@@ -496,7 +541,8 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
               </span>
             </span>
 
-            {busyCount === 0 && (
+            {/* Fallback inline button only when DXGI GPU info is unavailable */}
+            {busyCount === 0 && vramTotalGb === null && (
               <button
                 type="button"
                 onClick={onUnloadVram}
@@ -537,6 +583,79 @@ export const SidebarLeft: React.FC<SidebarLeftProps> = ({
             )
           )}
         </div>
+
+        {/* Row 2: System + TagAll Two-Color VRAM Readout + Micro-Bar + Free VRAM Button */}
+        {gpuInfo &&
+          vramTotalGb !== null &&
+          vramSystemGb !== null &&
+          vramAppGb !== null &&
+          vramOtherGb !== null &&
+          vramFreeGb !== null && (
+            <div
+              title={t("sidebar.vramTooltip", {
+                gpu: gpuInfo.adapterName,
+                system: vramSystemGb.toFixed(2),
+                total: vramTotalGb.toFixed(2),
+                app: vramAppGb.toFixed(2),
+                other: vramOtherGb.toFixed(2),
+                free: vramFreeGb.toFixed(2),
+              })}
+              className="space-y-1 pt-0.5"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-zinc-300 truncate">
+                  <Cpu
+                    className={`w-3 h-3 shrink-0 ${
+                      vramSystemPct >= 90
+                        ? "text-rose-400"
+                        : vramSystemPct >= 75
+                        ? "text-amber-400"
+                        : "text-blue-400"
+                    }`}
+                  />
+                  <span className="truncate">
+                    {t("sidebar.vramReadout", {
+                      used: vramSystemGb.toFixed(1),
+                      total: vramTotalGb.toFixed(1),
+                    })}
+                  </span>
+                </span>
+
+                {busyCount === 0 && (
+                  <button
+                    type="button"
+                    onClick={onUnloadVram}
+                    title={t("sidebar.freeVramTitle")}
+                    className="inline-flex items-center px-1.5 py-0.5 rounded bg-white/[0.06] hover:bg-white/[0.12] border border-white/[0.07] text-[10px] font-medium text-zinc-300 hover:text-white transition-colors cursor-pointer shrink-0"
+                  >
+                    {t("sidebar.freeVram")}
+                  </button>
+                )}
+              </div>
+
+              <div className="h-1.5 w-full rounded-full bg-white/[0.06] overflow-hidden flex">
+                {vramOtherPct > 0.2 && (
+                  <div
+                    style={{ width: `${vramOtherPct}%` }}
+                    className="h-full bg-zinc-500/85 transition-all duration-200 shrink-0"
+                  />
+                )}
+                {vramAppGb >= 0.03 && (
+                  <div
+                    style={{
+                      width: `${Math.min(
+                        Math.max(0, 100 - vramOtherPct),
+                        Math.max(1.8, vramAppPct)
+                      )}%`,
+                    }}
+                    className={`h-full transition-all duration-200 shrink-0 ${vramAppBarColor}`}
+                  />
+                )}
+              </div>
+            </div>
+          )}
+
+        {/* Row 3: Active Provider + Queue Counts */}
         <div className="flex items-center justify-between gap-1 text-[11px] text-zinc-500">
           <span className="truncate">{activeProvider}</span>
           <span className="flex items-center gap-1 shrink-0">

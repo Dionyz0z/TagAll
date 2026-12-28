@@ -41,6 +41,8 @@ export const en: Record<string, string> = {
   "sidebar.failedStatsTitle": "Click to show images that failed AI analysis",
   "sidebar.freeVram": "Free VRAM",
   "sidebar.freeVramTitle": "Unload AI models from GPU VRAM",
+  "sidebar.vramReadout": "VRAM {used} / {total} GB",
+  "sidebar.vramTooltip": "{gpu}\nTotal: {system} / {total} GB\nTagAll: {app} GB\nOther apps: {other} GB\nFree: {free} GB",
   "sidebar.toggleLeft": "Toggle left sidebar (Ctrl+B)",
   "sidebar.toggleRight": "Toggle right inspector (Ctrl+I)",
 
@@ -196,8 +198,9 @@ export const en: Record<string, string> = {
 
   "settings.engineLabel": "Active inference engine:",
   "settings.freeVram": "Free GPU VRAM",
-  "settings.vramBudgetLabel": "Estimated peak VRAM:",
-  "settings.vramLiveProcess": "Live process: {used} GB",
+  "settings.vramBudgetLabel": "Estimated total VRAM:",
+  "settings.vramLiveSummary": "Live: {system} / {total} GB (TagAll {app} GB)",
+  "settings.vramOtherApps": "Other apps {vram}",
   "settings.vramSharedTag": "Shared",
   "settings.vramStatusGreen": "Fits completely in VRAM",
   "settings.vramStatusAmber": "Tight VRAM budget",

@@ -1,4 +1,8 @@
-use crate::ai::{model_manager::ModelId, AiRuntime};
+use crate::ai::{
+    gpu_info::{GpuMonitor, GpuVramInfoDto},
+    model_manager::ModelId,
+    AiRuntime,
+};
 use crate::db::{
     get_image_detail, get_setting, open_db, resolve_thumbnail_path, set_setting,
     vector_index::VectorIndex, ImageDetail,
@@ -22,6 +26,7 @@ pub struct SharedState {
     pub db: Mutex<Connection>,
     pub vector_index: RwLock<VectorIndex>,
     pub ai: Mutex<AiRuntime>,
+    pub gpu_monitor: Mutex<GpuMonitor>,
     pub watcher: Arc<FolderWatcher>,
     pub worker_wake: Notify,
     pub worker_paused: AtomicBool,
@@ -109,6 +114,7 @@ impl SharedState {
             db: Mutex::new(conn),
             vector_index: RwLock::new(vec_idx),
             ai: Mutex::new(ai),
+            gpu_monitor: Mutex::new(GpuMonitor::new()),
             watcher,
             worker_wake: Notify::new(),
             worker_paused: AtomicBool::new(false),
@@ -122,6 +128,10 @@ impl SharedState {
 
     pub fn current_models_dir(&self) -> PathBuf {
         self.ai.lock().models_root().to_path_buf()
+    }
+
+    pub fn sample_gpu_vram(&self) -> Option<GpuVramInfoDto> {
+        self.gpu_monitor.lock().query()
     }
 
     pub fn active_tagger_model(&self) -> ModelId {

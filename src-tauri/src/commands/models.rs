@@ -1,6 +1,6 @@
 use crate::ai::{
     concepts::count_ocr_alnum_chars,
-    gpu_info::{query_dxgi_gpu_vram, GpuVramInfoDto},
+    gpu_info::GpuVramInfoDto,
     model_manager::{download_model_bundle, list_models_status, ModelId, ModelInfoDto},
     worker::{persist_semantic_only, persist_tagger_only},
 };
@@ -95,7 +95,7 @@ fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, Strin
         .copied()
         .unwrap_or(0);
     let models = list_models_status(&root, &indexed_by_model);
-    let gpu = query_dxgi_gpu_vram();
+    let gpu = state.sample_gpu_vram();
 
     Ok(ModelsOverviewDto {
         models_root: root.to_string_lossy().to_string(),
