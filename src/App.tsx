@@ -170,6 +170,9 @@ export const App: React.FC = () => {
 
   // Selection, Detail Inspector & Context Menu
   const [activeImageId, setActiveImageId] = useState<number | null>(null);
+  const activeImageIdRef = useRef<number | null>(null);
+  activeImageIdRef.current = activeImageId;
+  const searchSeqRef = useRef<number>(0);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [activeDetail, setActiveDetail] = useState<ImageDetail | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
@@ -361,6 +364,7 @@ export const App: React.FC = () => {
   }, []);
 
   const runSearch = useCallback(async () => {
+    const seq = ++searchSeqRef.current;
     const res = similarAnchor
       ? await api.findSimilarImages(similarAnchor.id, activeFolderId, hideNsfw)
       : await api.queryImages({
@@ -374,6 +378,7 @@ export const App: React.FC = () => {
           requiredTags,
           limit: 10000,
         });
+    if (seq !== searchSeqRef.current) return;
     setImages(res.images);
     setMissingEmbeddings(res.missingEmbeddings);
     if (res.semanticActive) {
@@ -423,7 +428,16 @@ export const App: React.FC = () => {
       setActiveDetail(null);
       return;
     }
-    api.getImageDetails(activeImageId).then(setActiveDetail);
+    let cancelled = false;
+    api
+      .getImageDetails(activeImageId)
+      .then((detail) => {
+        if (!cancelled) setActiveDetail(detail);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [activeImageId]);
 
   // Subscribe to live Tauri backend events
@@ -1195,13 +1209,17 @@ export const App: React.FC = () => {
               detail={activeDetail}
               renameOptions={renameOptions}
               onDetailUpdated={(updated) => {
-                setActiveDetail(updated);
+                if (!updated || updated.id === activeImageIdRef.current) {
+                  setActiveDetail(updated);
+                }
                 runSearch();
                 api.autocompleteTags(undefined, 80).then(setTopTags);
               }}
               onMediaRecomputed={(updated) => {
                 setMediaVersion(Date.now());
-                setActiveDetail(updated);
+                if (!updated || updated.id === activeImageIdRef.current) {
+                  setActiveDetail(updated);
+                }
                 runSearch();
               }}
               onImageRenamed={(imgId) => {

@@ -7,8 +7,9 @@ use crate::ai::{
 };
 use crate::db::{
     classify_tag_status, ensure_tag, get_queue_stats, load_tag_rules, load_tag_thresholds,
-    reclassify_auto_tags_for_image, sync_image_fts, vector_index::encode_f32_blob, QueueStats,
-    TagRules,
+    reclassify_auto_tags_for_image, sync_image_fts,
+    vector_index::{encode_f32_blob, is_valid_embedding},
+    QueueStats, TagRules,
 };
 use crate::renamer::{execute_batch_rename, RenameOptions};
 use crate::state::SharedState;
@@ -34,9 +35,22 @@ fn persist_analysis(
     conn: &Connection,
     image_id: i64,
     analysis: &ImageAiAnalysis,
-) -> Result<()> {
-    // Load existing user decisions (confirmed or dismissed tags) so we never overwrite manual curation
-    let mut protected_tag_ids: HashSet<i64> = HashSet::new();
+) -> Result<bool> {
+    conn.execute_batch("SAVEPOINT sp_persist_analysis")?;
+    let res = (|| -> Result<bool> {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM images WHERE id = ?1",
+                params![image_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+
+        // Load existing user decisions (confirmed or dismissed tags) so we never overwrite manual curation
+        let mut protected_tag_ids: HashSet<i64> = HashSet::new();
     {
         let mut stmt = conn.prepare(
             "SELECT tag_id FROM image_tags WHERE image_id = ?1 AND status IN ('confirmed', 'dismissed')",
@@ -146,17 +160,19 @@ fn persist_analysis(
 
     // Save SigLIP 2 L2-normalized embedding keyed by active semantic model_id
     if let Some(ref emb) = analysis.embedding {
-        let model_id = analysis
-            .semantic_model_id
-            .as_deref()
-            .unwrap_or("siglip2_base");
-        let blob = encode_f32_blob(emb);
-        conn.execute(
-            "INSERT INTO image_embeddings (image_id, model_id, dim, vector)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(image_id, model_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
-            params![image_id, model_id, emb.len() as i64, blob],
-        )?;
+        if is_valid_embedding(emb) {
+            let model_id = analysis
+                .semantic_model_id
+                .as_deref()
+                .unwrap_or("siglip2_base");
+            let blob = encode_f32_blob(emb);
+            conn.execute(
+                "INSERT INTO image_embeddings (image_id, model_id, dim, vector)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(image_id, model_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
+                params![image_id, model_id, emb.len() as i64, blob],
+            )?;
+        }
     }
 
     // Always recompute status from final MAX(confidence) + tag category so merged CAFormer/SigLIP2 tags never drift
@@ -177,18 +193,48 @@ fn persist_analysis(
     )?;
 
     sync_image_fts(conn, image_id)?;
-    Ok(())
+    Ok(true)
+    })();
+
+    match res {
+        Ok(saved) => {
+            conn.execute_batch("RELEASE SAVEPOINT sp_persist_analysis")?;
+            Ok(saved)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_persist_analysis; RELEASE SAVEPOINT sp_persist_analysis;",
+            );
+            Err(e)
+        }
+    }
 }
 
 /// Fast tagger-only persistence used when re-tagging images after switching Booru/Art Tagger presets
 /// without re-running PP-OCR or SigLIP 2 embeddings.
+/// When `mark_done_if_untagged` is false (because PP-OCR or SigLIP 2 is also installed and hasn't run
+/// on an untagged/pending image yet), `tag_status` and `tagged_at` are preserved so full tagging isn't skipped.
 pub fn persist_tagger_only(
     conn: &Connection,
     image_id: i64,
     model: ModelId,
     output: &CaformerOutput,
-) -> Result<()> {
-    let mut protected_tag_ids: HashSet<i64> = HashSet::new();
+    mark_done_if_untagged: bool,
+) -> Result<bool> {
+    conn.execute_batch("SAVEPOINT sp_persist_tagger_only")?;
+    let res = (|| -> Result<bool> {
+        let existing_status: Option<String> = conn
+            .query_row(
+                "SELECT tag_status FROM images WHERE id = ?1",
+                params![image_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(cur_status) = existing_status else {
+            return Ok(false);
+        };
+
+        let mut protected_tag_ids: HashSet<i64> = HashSet::new();
     {
         let mut stmt = conn.prepare(
             "SELECT tag_id FROM image_tags WHERE image_id = ?1 AND status IN ('confirmed', 'dismissed')",
@@ -240,19 +286,46 @@ pub fn persist_tagger_only(
 
     reclassify_auto_tags_for_image(conn, image_id, &thresholds)?;
 
-    conn.execute(
-        "UPDATE images
-         SET rating = ?1,
-             tagger_model_id = ?2,
-             tag_status = 'done',
-             tag_error = '',
-             tagged_at = COALESCE(tagged_at, CURRENT_TIMESTAMP)
-         WHERE id = ?3",
-        params![output.rating, model.as_str(), image_id],
-    )?;
+    let should_mark_done = cur_status == "done"
+        || (mark_done_if_untagged && !matches!(cur_status.as_str(), "pending" | "processing"));
+
+    if should_mark_done {
+        conn.execute(
+            "UPDATE images
+             SET rating = ?1,
+                 tagger_model_id = ?2,
+                 tag_status = 'done',
+                 tag_error = '',
+                 tagged_at = COALESCE(tagged_at, CURRENT_TIMESTAMP)
+             WHERE id = ?3",
+            params![output.rating, model.as_str(), image_id],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE images
+             SET rating = ?1,
+                 tagger_model_id = ?2
+             WHERE id = ?3",
+            params![output.rating, model.as_str(), image_id],
+        )?;
+    }
 
     sync_image_fts(conn, image_id)?;
-    Ok(())
+    Ok(true)
+    })();
+
+    match res {
+        Ok(saved) => {
+            conn.execute_batch("RELEASE SAVEPOINT sp_persist_tagger_only")?;
+            Ok(saved)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_persist_tagger_only; RELEASE SAVEPOINT sp_persist_tagger_only;",
+            );
+            Err(e)
+        }
+    }
 }
 
 /// Fast semantic-only persistence used when re-indexing embeddings & zero-shot meme/custom tags
@@ -263,8 +336,24 @@ pub fn persist_semantic_only(
     model_id: &str,
     embedding: &[f32],
     siglip_tags: &[ZeroShotPrediction],
-) -> Result<()> {
-    let mut protected_tag_ids: HashSet<i64> = HashSet::new();
+) -> Result<bool> {
+    if !is_valid_embedding(embedding) {
+        anyhow::bail!("Computed embedding contains non-finite or zero values");
+    }
+    conn.execute_batch("SAVEPOINT sp_persist_semantic_only")?;
+    let res = (|| -> Result<bool> {
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM images WHERE id = ?1",
+                params![image_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Ok(false);
+        }
+
+        let mut protected_tag_ids: HashSet<i64> = HashSet::new();
     {
         let mut stmt = conn.prepare(
             "SELECT tag_id FROM image_tags WHERE image_id = ?1 AND status IN ('confirmed', 'dismissed')",
@@ -322,7 +411,21 @@ pub fn persist_semantic_only(
     reclassify_auto_tags_for_image(conn, image_id, &thresholds)?;
 
     sync_image_fts(conn, image_id)?;
-    Ok(())
+    Ok(true)
+    })();
+
+    match res {
+        Ok(saved) => {
+            conn.execute_batch("RELEASE SAVEPOINT sp_persist_semantic_only")?;
+            Ok(saved)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_persist_semantic_only; RELEASE SAVEPOINT sp_persist_semantic_only;",
+            );
+            Err(e)
+        }
+    }
 }
 
 pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
@@ -344,34 +447,39 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
             let any_model_ready = !is_paused && state.has_any_installed_model();
             let next_job: Option<(i64, String, bool, String)> = if any_model_ready {
                 let conn = state.db.lock();
-                let job = conn
-                    .query_row(
-                        "SELECT i.id, i.file_path, f.auto_rename, f.rename_template
-                         FROM images i
-                         JOIN folders f ON f.id = i.folder_id
-                         WHERE i.tag_status = 'pending'
-                         ORDER BY i.id ASC
-                         LIMIT 1",
-                        [],
-                        |r| {
-                            Ok((
-                                r.get::<_, i64>(0)?,
-                                r.get::<_, String>(1)?,
-                                r.get::<_, i64>(2)? != 0,
-                                r.get::<_, String>(3)?,
-                            ))
-                        },
-                    )
-                    .optional()
-                    .unwrap_or(None);
+                if state.worker_paused.load(Ordering::SeqCst) {
+                    None
+                } else {
+                    let job = conn
+                        .query_row(
+                            "SELECT i.id, i.file_path, f.auto_rename, f.rename_template
+                             FROM images i
+                             JOIN folders f ON f.id = i.folder_id
+                             WHERE i.tag_status = 'pending'
+                             ORDER BY i.id ASC
+                             LIMIT 1",
+                            [],
+                            |r| {
+                                Ok((
+                                    r.get::<_, i64>(0)?,
+                                    r.get::<_, String>(1)?,
+                                    r.get::<_, i64>(2)? != 0,
+                                    r.get::<_, String>(3)?,
+                                ))
+                            },
+                        )
+                        .optional()
+                        .unwrap_or(None);
 
-                if let Some((img_id, _, _, _)) = &job {
-                    let _ = conn.execute(
-                        "UPDATE images SET tag_status = 'processing' WHERE id = ?1",
-                        params![img_id],
-                    );
+                    if let Some((img_id, _, _, _)) = &job {
+                        state.worker_busy.store(true, Ordering::SeqCst);
+                        let _ = conn.execute(
+                            "UPDATE images SET tag_status = 'processing' WHERE id = ?1",
+                            params![img_id],
+                        );
+                    }
+                    job
                 }
-                job
             } else {
                 None
             };
@@ -460,26 +568,36 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
 
             match infer_res {
                 Ok(Ok(analysis)) => {
-                    if let (Some(emb), Some(sem_mid)) =
-                        (&analysis.embedding, &analysis.semantic_model_id)
-                    {
-                        if sem_mid == state.active_semantic_model().as_str() {
-                            state.vector_index.write().upsert(image_id, emb);
-                        }
-                    }
+                    let mut saved_in_db = false;
                     {
                         let conn = state.db.lock();
-                        if let Err(e) = persist_analysis(&conn, image_id, &analysis) {
-                            let _ = conn.execute(
-                                "UPDATE images SET tag_status = 'error', tag_error = ?1 WHERE id = ?2",
-                                params![e.to_string(), image_id],
-                            );
-                        } else if auto_rename {
-                            let opts = RenameOptions {
-                                template: rename_template,
-                                ..RenameOptions::default()
-                            };
-                            let _ = execute_batch_rename(&conn, &[image_id], &opts);
+                        match persist_analysis(&conn, image_id, &analysis) {
+                            Ok(saved) => {
+                                saved_in_db = saved;
+                                if saved && auto_rename {
+                                    let opts = RenameOptions {
+                                        template: rename_template,
+                                        ..RenameOptions::default()
+                                    };
+                                    let _ = execute_batch_rename(&conn, &[image_id], &opts);
+                                }
+                            }
+                            Err(e) => {
+                                let _ = conn.execute(
+                                    "UPDATE images SET tag_status = 'error', tag_error = ?1 WHERE id = ?2",
+                                    params![e.to_string(), image_id],
+                                );
+                            }
+                        }
+                    }
+                    if saved_in_db {
+                        if let (Some(emb), Some(sem_mid)) =
+                            (&analysis.embedding, &analysis.semantic_model_id)
+                        {
+                            state
+                                .vector_index
+                                .write()
+                                .upsert_for_model(sem_mid, image_id, emb);
                         }
                     }
                     let _ = app.emit("tagging://image-updated", image_id);
@@ -583,7 +701,7 @@ mod tests {
             ],
         };
 
-        persist_tagger_only(&conn, 1, ModelId::PixaiTaggerV1, &out)?;
+        persist_tagger_only(&conn, 1, ModelId::PixaiTaggerV1, &out, false)?;
 
         let (rating, tagger_mid, ocr_txt): (String, String, String) = conn.query_row(
             "SELECT rating, tagger_model_id, ocr_full_text FROM images WHERE id = 1",
@@ -608,6 +726,22 @@ mod tests {
         assert!(saved.contains(&("my_favorite".to_string(), "manual".to_string())));
         assert!(saved.contains(&("pepe_the_frog".to_string(), "siglip2".to_string())));
         assert!(saved.contains(&("text".to_string(), "ocr".to_string())));
+
+        // Verify an untagged image stays 'untagged' when OCR/SigLIP2 still need to run (`mark_done_if_untagged = false`)
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256, tag_status)
+             VALUES (2, 1, 'C:\\Test\\2.png', '2.png', '2.png', 'h2', 'untagged')",
+            [],
+        )?;
+        persist_tagger_only(&conn, 2, ModelId::PixaiTaggerV1, &out, false)?;
+        let (st2, tagged_at2, mid2): (String, Option<String>, String) = conn.query_row(
+            "SELECT tag_status, tagged_at, tagger_model_id FROM images WHERE id = 2",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!(st2, "untagged");
+        assert!(tagged_at2.is_none());
+        assert_eq!(mid2, "pixai_v1");
         Ok(())
     }
 }

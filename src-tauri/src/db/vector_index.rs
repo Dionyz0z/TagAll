@@ -2,10 +2,22 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::HashMap;
 
+pub fn is_valid_embedding(vec: &[f32]) -> bool {
+    !vec.is_empty() && vec.iter().all(|v| v.is_finite()) && vec.iter().any(|&v| v != 0.0)
+}
+
 pub fn l2_normalize(vec: &mut [f32]) {
+    if vec.iter().any(|v| !v.is_finite()) {
+        vec.fill(0.0);
+        return;
+    }
     let norm_sq: f32 = vec.iter().map(|v| v * v).sum();
+    if !norm_sq.is_finite() {
+        vec.fill(0.0);
+        return;
+    }
     let norm = norm_sq.sqrt();
-    if norm > 1e-12 {
+    if norm > 1e-12 && norm.is_finite() {
         for v in vec.iter_mut() {
             *v /= norm;
         }
@@ -28,6 +40,7 @@ pub fn decode_f32_blob(blob: &[u8]) -> Vec<f32> {
 
 #[derive(Default)]
 pub struct VectorIndex {
+    model_id: String,
     dim: usize,
     ids: Vec<i64>,
     data: Vec<f32>,
@@ -37,6 +50,10 @@ pub struct VectorIndex {
 impl VectorIndex {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn model_id(&self) -> &str {
+        &self.model_id
     }
 
     pub fn len(&self) -> usize {
@@ -68,6 +85,7 @@ impl VectorIndex {
         self.data.clear();
         self.id_to_pos.clear();
         self.dim = 0;
+        self.model_id = model_id.to_string();
 
         let mut stmt = conn.prepare(
             "SELECT ie.image_id, ie.dim, ie.vector
@@ -85,29 +103,48 @@ impl VectorIndex {
         for row in rows {
             let (id, dim, blob) = row?;
             let vec = decode_f32_blob(&blob);
-            if vec.len() == dim && dim > 0 {
+            if vec.len() == dim && dim > 0 && is_valid_embedding(&vec) {
                 self.upsert(id, &vec);
             }
         }
         Ok(self.ids.len())
     }
 
+    /// Upserts an embedding only if `model_id` matches the index's active semantic model
+    /// and the vector is finite & dimension-compatible (preventing stale worker jobs from
+    /// wiping the index after a model switch).
+    pub fn upsert_for_model(&mut self, model_id: &str, image_id: i64, embedding: &[f32]) -> bool {
+        if !is_valid_embedding(embedding) {
+            return false;
+        }
+        if !self.model_id.is_empty() && self.model_id != model_id {
+            return false;
+        }
+        if self.dim != 0 && self.dim != embedding.len() {
+            return false;
+        }
+        if self.model_id.is_empty() {
+            self.model_id = model_id.to_string();
+        }
+        self.upsert(image_id, embedding);
+        true
+    }
+
     pub fn upsert(&mut self, image_id: i64, embedding: &[f32]) {
-        if embedding.is_empty() {
+        if !is_valid_embedding(embedding) {
             return;
         }
-        if self.dim == 0 {
-            self.dim = embedding.len();
-        } else if self.dim != embedding.len() {
-            // Dimension changed (e.g. model upgraded); reset index to new dimension
-            self.ids.clear();
-            self.data.clear();
-            self.id_to_pos.clear();
-            self.dim = embedding.len();
-        }
-
         let mut norm_vec = embedding.to_vec();
         l2_normalize(&mut norm_vec);
+        if !is_valid_embedding(&norm_vec) {
+            return;
+        }
+
+        if self.dim == 0 {
+            self.dim = norm_vec.len();
+        } else if self.dim != norm_vec.len() {
+            return;
+        }
 
         if let Some(&pos) = self.id_to_pos.get(&image_id) {
             let start = pos * self.dim;
@@ -186,5 +223,22 @@ mod tests {
         assert!(idx.is_empty());
         assert_eq!(idx.len(), 0);
         assert!(idx.get_vector(10).is_none());
+    }
+
+    #[test]
+    fn test_vector_index_rejects_stale_model_dimension_and_nan() {
+        let mut idx = VectorIndex::new();
+        assert!(idx.upsert_for_model("siglip2_so400m", 1, &[1.0, 2.0, 3.0, 4.0]));
+        assert_eq!(idx.len(), 1);
+
+        // Stale background job from a previous 2-D model must NOT wipe the active 4-D index
+        assert!(!idx.upsert_for_model("siglip2_base", 2, &[1.0, 0.0]));
+        assert_eq!(idx.len(), 1);
+        assert!(idx.get_vector(1).is_some());
+
+        // NaN / Inf embeddings must be rejected
+        assert!(!idx.upsert_for_model("siglip2_so400m", 3, &[f32::NAN, 1.0, 0.0, 0.0]));
+        assert!(!idx.upsert_for_model("siglip2_so400m", 4, &[f32::INFINITY, 1.0, 0.0, 0.0]));
+        assert_eq!(idx.len(), 1);
     }
 }

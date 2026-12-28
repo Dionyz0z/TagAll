@@ -59,7 +59,13 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   const [viewportHeight, setViewportHeight] = useState<number>(800);
   const [scrollTop, setScrollTop] = useState<number>(0);
 
+  const hasImages = images.length > 0;
+
   useEffect(() => {
+    if (!hasImages) {
+      setScrollTop(0);
+      return;
+    }
     const el = containerRef.current;
     if (!el) return;
     const updateSize = () => {
@@ -68,10 +74,11 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
       setViewportHeight(Math.max(300, el.clientHeight));
     };
     updateSize();
+    setScrollTop(el.scrollTop);
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [images.length > 0]);
+  }, [hasImages]);
 
   const handleScroll = useCallback((e: React.UIEvent<HTMLDivElement>) => {
     const nextTop = e.currentTarget.scrollTop;
@@ -134,14 +141,16 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
     return { items, totalHeight: Math.max(0, maxH - GAP) };
   }, [images, innerWidth, thumbSize]);
 
-  // Clamp scroll position if a new filter shrinks totalHeight below current scrollTop
+  // Keep React scrollTop synchronized when container remounts or filter shrinks totalHeight
   useEffect(() => {
     const el = containerRef.current;
-    if (el && el.scrollTop > layout.totalHeight && layout.totalHeight > 0) {
-      el.scrollTop = 0;
-      setScrollTop(0);
+    if (!el) return;
+    const maxScroll = Math.max(0, layout.totalHeight - viewportHeight);
+    if (el.scrollTop > maxScroll) {
+      el.scrollTop = maxScroll;
     }
-  }, [layout.totalHeight]);
+    setScrollTop(el.scrollTop);
+  }, [layout.totalHeight, viewportHeight]);
 
   const visibleItems = useMemo(() => {
     const minY = scrollTop - OVERSCAN_PX;

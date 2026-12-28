@@ -1031,13 +1031,17 @@ pub fn prune_orphan_tags(conn: &Connection) -> Result<usize> {
 pub fn list_top_tags(conn: &Connection, prefix: Option<&str>, limit: usize) -> Result<Vec<TagCount>> {
     let mut out = Vec::new();
     if let Some(p) = prefix.filter(|s| !s.trim().is_empty()) {
-        let pattern = format!("{}%", normalize_tag_name(p));
+        let escaped = normalize_tag_name(p)
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("{escaped}%");
         let mut stmt = conn.prepare(
             "SELECT t.name, t.category, COUNT(it.image_id) as cnt
              FROM tags t
              JOIN image_tags it ON it.tag_id = t.id AND it.status IN ('confirmed', 'searchable_suggestion')
              JOIN images i ON i.id = it.image_id
-             WHERE t.name LIKE ?1
+             WHERE t.name LIKE ?1 ESCAPE '\\'
              GROUP BY t.id
              HAVING cnt > 0
              ORDER BY cnt DESC, t.name ASC
@@ -1094,75 +1098,89 @@ pub fn list_smart_views(conn: &Connection) -> Result<Vec<SmartView>> {
     rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
 }
 
-fn sanitize_fts_token(tok: &str) -> String {
-    tok.chars()
-        .filter(|c| c.is_alphanumeric() || *c == '_')
-        .collect()
+fn split_fts_alnum_subtokens(tok: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut cur = String::new();
+    for ch in tok.chars() {
+        if ch.is_alphanumeric() {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            parts.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    }
+    parts
 }
 
-pub fn search_images(
-    conn: &Connection,
-    params_in: &SearchParams,
-    semantic_scores: Option<&[(i64, f32)]>,
-) -> Result<Vec<ImageSummary>> {
-    let limit = params_in.limit.unwrap_or(5000).min(25000);
+fn is_emoticon_or_symbol_query_token(raw_tok: &str, alnum_parts: &[String]) -> bool {
+    if alnum_parts.is_empty() {
+        return true;
+    }
+    let alnum_count: usize = alnum_parts.iter().map(|s| s.chars().count()).sum();
+    let has_emoticon_punct = raw_tok
+        .chars()
+        .any(|c| matches!(c, ':' | ';' | '<' | '>' | '^' | '=' | '~' | '?' | '!' | '+'));
+    alnum_count <= 2 && has_emoticon_punct
+}
 
-    // Parse query tokens: -negated_tag, ocr:word, or normal terms
-    let mut excluded_tags: Vec<String> = Vec::new();
-    let mut ocr_terms: Vec<String> = Vec::new();
-    let mut text_terms: Vec<String> = Vec::new();
+#[derive(Default)]
+struct ParsedSearchQuery {
+    excluded_tags: Vec<String>,
+    symbol_tags: Vec<String>,
+    ocr_substrings: Vec<String>,
+    ocr_phrases: Vec<String>,
+    text_phrases: Vec<String>,
+    has_unmatchable_token: bool,
+}
 
-    for raw_tok in params_in.query.split_whitespace() {
+fn parse_search_query(raw_query: &str) -> ParsedSearchQuery {
+    let mut parsed = ParsedSearchQuery::default();
+
+    for raw_tok in raw_query.split_whitespace() {
         if let Some(neg) = raw_tok.strip_prefix('-') {
+            if neg.is_empty() {
+                continue;
+            }
             let clean = normalize_tag_name(neg);
             if !clean.is_empty() {
-                excluded_tags.push(clean);
+                parsed.excluded_tags.push(clean);
             }
         } else if let Some(ocr_part) = raw_tok.strip_prefix("ocr:") {
-            let clean = sanitize_fts_token(ocr_part);
-            if !clean.is_empty() {
-                ocr_terms.push(clean);
+            if ocr_part.is_empty() {
+                continue;
+            }
+            let parts = split_fts_alnum_subtokens(ocr_part);
+            if !parts.is_empty() {
+                parsed.ocr_phrases.push(parts.join(" "));
+            } else {
+                parsed.ocr_substrings.push(ocr_part.to_lowercase());
             }
         } else {
-            let clean = sanitize_fts_token(raw_tok);
-            if !clean.is_empty() {
-                text_terms.push(clean);
+            let parts = split_fts_alnum_subtokens(raw_tok);
+            if is_emoticon_or_symbol_query_token(raw_tok, &parts) {
+                let sym = normalize_tag_name(raw_tok);
+                if !sym.is_empty() {
+                    parsed.symbol_tags.push(sym);
+                } else {
+                    parsed.has_unmatchable_token = true;
+                }
+            } else {
+                parsed.text_phrases.push(parts.join(" "));
             }
         }
     }
 
-    // 1. Fetch FTS5 ranked matches if there are text or ocr terms
-    let mut fts_ranks: HashMap<i64, usize> = HashMap::new();
-    let has_lexical_query = !text_terms.is_empty() || !ocr_terms.is_empty();
+    parsed
+}
 
-    if has_lexical_query {
-        let mut fts_clauses = Vec::new();
-        for t in &ocr_terms {
-            fts_clauses.push(format!("ocr_full_text : \"{t}\"*"));
-        }
-        for t in &text_terms {
-            fts_clauses.push(format!("\"{t}\"*"));
-        }
-        let match_expr = fts_clauses.join(" AND ");
-        let mut stmt = conn.prepare(
-            "SELECT rowid FROM images_fts WHERE images_fts MATCH ?1 ORDER BY bm25(images_fts) LIMIT 1500",
-        )?;
-        if let Ok(rows) = stmt.query_map(params![match_expr], |r| r.get::<_, i64>(0)) {
-            for (rank, r) in rows.flatten().enumerate() {
-                fts_ranks.insert(r, rank);
-            }
-        }
-    }
-
-    // 2. Map semantic scores
-    let mut sem_map: HashMap<i64, (usize, f32)> = HashMap::new();
-    if let Some(sem_list) = semantic_scores {
-        for (rank, &(img_id, score)) in sem_list.iter().enumerate() {
-            sem_map.insert(img_id, (rank, score));
-        }
-    }
-
-    // 3. Load candidate images matching structural filters (+ track missing embeddings)
+fn build_structural_filter_sql(
+    params_in: &SearchParams,
+    excluded_tags: &[String],
+    symbol_tags: &[String],
+    ocr_substrings: &[String],
+) -> (String, Vec<rusqlite::types::Value>) {
     let mut filter_where = String::from(" WHERE 1=1");
     let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
 
@@ -1208,7 +1226,7 @@ pub fn search_images(
             sql_params.push(clean.into());
         }
     }
-    for ex_tag in &excluded_tags {
+    for ex_tag in excluded_tags {
         filter_where.push_str(
             " AND NOT EXISTS (
                 SELECT 1 FROM image_tags it
@@ -1220,6 +1238,108 @@ pub fn search_images(
         );
         sql_params.push(ex_tag.clone().into());
     }
+    for sym_tag in symbol_tags {
+        filter_where.push_str(
+            " AND (
+                EXISTS (
+                    SELECT 1 FROM image_tags it
+                    JOIN tags t ON t.id = it.tag_id
+                    WHERE it.image_id = images.id
+                      AND it.status IN ('confirmed', 'searchable_suggestion')
+                      AND t.name = ?
+                )
+                OR INSTR(LOWER(notes), ?) > 0
+                OR INSTR(LOWER(ocr_full_text), ?) > 0
+            )",
+        );
+        sql_params.push(sym_tag.clone().into());
+        sql_params.push(sym_tag.clone().into());
+        sql_params.push(sym_tag.clone().into());
+    }
+    for ocr_sub in ocr_substrings {
+        filter_where.push_str(" AND INSTR(LOWER(ocr_full_text), ?) > 0");
+        sql_params.push(ocr_sub.clone().into());
+    }
+
+    (filter_where, sql_params)
+}
+
+pub fn matching_filter_image_ids(
+    conn: &Connection,
+    params_in: &SearchParams,
+) -> Result<HashSet<i64>> {
+    let parsed = parse_search_query(&params_in.query);
+    let (filter_where, sql_params) = build_structural_filter_sql(
+        params_in,
+        &parsed.excluded_tags,
+        &parsed.symbol_tags,
+        &parsed.ocr_substrings,
+    );
+    let sql = format!("SELECT id FROM images{filter_where}");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(sql_params.iter()), |r| {
+        r.get::<_, i64>(0)
+    })?;
+    Ok(rows.flatten().collect())
+}
+
+pub fn search_images(
+    conn: &Connection,
+    params_in: &SearchParams,
+    semantic_scores: Option<&[(i64, f32)]>,
+) -> Result<Vec<ImageSummary>> {
+    let limit = params_in.limit.unwrap_or(5000).min(25000);
+    let use_semantic = semantic_scores.is_some();
+    let parsed = parse_search_query(&params_in.query);
+
+    if !use_semantic
+        && parsed.has_unmatchable_token
+        && parsed.text_phrases.is_empty()
+        && parsed.ocr_phrases.is_empty()
+        && parsed.symbol_tags.is_empty()
+        && parsed.ocr_substrings.is_empty()
+    {
+        return Ok(Vec::new());
+    }
+
+    // 1. Fetch FTS5 ranked matches (unbounded before structural filters so folder/NSFW filters never miss hits)
+    let mut fts_ranks: HashMap<i64, usize> = HashMap::new();
+    let has_lexical_query = !parsed.text_phrases.is_empty() || !parsed.ocr_phrases.is_empty();
+
+    if has_lexical_query {
+        let mut fts_clauses = Vec::new();
+        for phrase in &parsed.ocr_phrases {
+            fts_clauses.push(format!("ocr_full_text : \"{phrase}\"*"));
+        }
+        for phrase in &parsed.text_phrases {
+            fts_clauses.push(format!("\"{phrase}\"*"));
+        }
+        let match_expr = fts_clauses.join(" AND ");
+        let mut stmt = conn.prepare(
+            "SELECT rowid FROM images_fts WHERE images_fts MATCH ?1 ORDER BY bm25(images_fts)",
+        )?;
+        if let Ok(rows) = stmt.query_map(params![match_expr], |r| r.get::<_, i64>(0)) {
+            for (rank, r) in rows.flatten().enumerate() {
+                fts_ranks.insert(r, rank);
+            }
+        }
+    }
+
+    // 2. Map semantic scores
+    let mut sem_map: HashMap<i64, (usize, f32)> = HashMap::new();
+    if let Some(sem_list) = semantic_scores {
+        for (rank, &(img_id, score)) in sem_list.iter().enumerate() {
+            sem_map.insert(img_id, (rank, score));
+        }
+    }
+
+    // 3. Load candidate images matching structural filters (+ exact symbol/emoticon constraints)
+    let (filter_where, sql_params) = build_structural_filter_sql(
+        params_in,
+        &parsed.excluded_tags,
+        &parsed.symbol_tags,
+        &parsed.ocr_substrings,
+    );
 
     let sql = format!(
         "SELECT id, folder_id, file_path, file_name, thumbnail_path, width, height, file_size,
@@ -1812,6 +1932,85 @@ mod tests {
 
         // Second run must be a 0-change no-op
         assert_eq!(reclassify_auto_tags(&conn, &thresholds)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_search_separators_emoticons_and_unmatchable_symbols() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (id, path) VALUES (1, 'C:\\Test')", [])?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256, ocr_full_text)
+             VALUES (1, 1, 'C:\\Test\\spidey.png', 'spidey.png', 'spidey.png', 'h1', '2026-12-28')",
+            [],
+        )?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (2, 1, 'C:\\Test\\emote.png', 'emote.png', 'emote.png', 'h2')",
+            [],
+        )?;
+
+        let t_spidey = ensure_tag(&conn, "spider_man", "character")?;
+        let t_rezero = ensure_tag(&conn, "re:zero", "copyright")?;
+        let t_emote = ensure_tag(&conn, ">_<", "general")?;
+        let t_smile = ensure_tag(&conn, ":d", "general")?;
+
+        for tid in [t_spidey, t_rezero] {
+            conn.execute(
+                "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (1, ?1, 'confirmed', 'manual', 1.0)",
+                params![tid],
+            )?;
+        }
+        for tid in [t_emote, t_smile] {
+            conn.execute(
+                "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (2, ?1, 'confirmed', 'manual', 1.0)",
+                params![tid],
+            )?;
+        }
+        sync_image_fts(&conn, 1)?;
+        sync_image_fts(&conn, 2)?;
+
+        // Hyphenated, colon, and dated OCR queries must split cleanly to match FTS5 tokens
+        for q in ["spider-man", "re:zero", "ocr:2026-12"] {
+            let hits = search_images(
+                &conn,
+                &SearchParams {
+                    query: q.into(),
+                    ..Default::default()
+                },
+                None,
+            )?;
+            assert_eq!(hits.len(), 1, "expected 1 hit for query {q}");
+            assert_eq!(hits[0].id, 1);
+        }
+
+        // Emoticon queries must match ONLY tagged image #2, never return the whole library
+        for q in [">_<", ":d"] {
+            let hits = search_images(
+                &conn,
+                &SearchParams {
+                    query: q.into(),
+                    ..Default::default()
+                },
+                None,
+            )?;
+            assert_eq!(hits.len(), 1, "expected 1 hit for emoticon query {q}");
+            assert_eq!(hits[0].id, 2);
+        }
+
+        // Unmatchable pure-symbol query must return 0 results, not all images
+        let empty_hits = search_images(
+            &conn,
+            &SearchParams {
+                query: "###".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(empty_hits.len(), 0);
         Ok(())
     }
 }

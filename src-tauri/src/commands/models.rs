@@ -10,7 +10,7 @@ use rusqlite::params;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 use tauri::{AppHandle, Emitter, State};
 
 #[derive(Debug, Serialize)]
@@ -151,14 +151,14 @@ pub fn set_active_semantic_model(
     }
 
     {
+        let mut ai = state.ai.lock();
+        ai.set_semantic_model(model);
+    }
+    {
         let conn = state.db.lock();
         set_setting(&conn, "semantic_model_id", model.as_str()).map_err(|e| e.to_string())?;
         let mut idx = state.vector_index.write();
         let _ = idx.load_from_conn(&conn, model.as_str());
-    }
-    {
-        let mut ai = state.ai.lock();
-        ai.set_semantic_model(model);
     }
 
     build_models_overview(&state)
@@ -199,6 +199,17 @@ pub async fn download_ai_model(
     let root = state.current_models_dir();
     let app_for_events = app.clone();
 
+    // Unload in-memory ONNX sessions if re-downloading a model so Windows file locks don't block rename
+    {
+        let mut ai = state.ai.lock();
+        if (model.is_tagger() && ai.tagger_model() == model)
+            || (model.is_semantic() && ai.semantic_model() == model)
+            || model == ModelId::PpOcrV6s
+        {
+            ai.unload_all();
+        }
+    }
+
     download_model_bundle(model, &root, move |ev| {
         let _ = app_for_events.emit("models://download-progress", ev);
     })
@@ -206,19 +217,15 @@ pub async fn download_ai_model(
     .map_err(|e| e.to_string())?;
 
     if model.is_tagger() {
-        {
-            let conn = state.db.lock();
-            let _ = set_setting(&conn, "tagger_model_id", model.as_str());
-        }
         state.ai.lock().set_tagger_model(model);
+        let conn = state.db.lock();
+        let _ = set_setting(&conn, "tagger_model_id", model.as_str());
     } else if model.is_semantic() {
-        {
-            let conn = state.db.lock();
-            let _ = set_setting(&conn, "semantic_model_id", model.as_str());
-            let mut idx = state.vector_index.write();
-            let _ = idx.load_from_conn(&conn, model.as_str());
-        }
         state.ai.lock().set_semantic_model(model);
+        let conn = state.db.lock();
+        let _ = set_setting(&conn, "semantic_model_id", model.as_str());
+        let mut idx = state.vector_index.write();
+        let _ = idx.load_from_conn(&conn, model.as_str());
     }
 
     state.worker_wake.notify_one();
@@ -231,9 +238,13 @@ pub async fn reindex_tagger_tags(
     state: State<'_, Arc<SharedState>>,
     force_all: bool,
 ) -> Result<usize, String> {
-    let (active_tagger, root) = {
+    let (active_tagger, active_sem, root) = {
         let ai = state.ai.lock();
-        (ai.tagger_model(), ai.models_root().to_path_buf())
+        (
+            ai.tagger_model(),
+            ai.semantic_model(),
+            ai.models_root().to_path_buf(),
+        )
     };
     if !active_tagger.is_installed(&root) {
         return Err(format!(
@@ -242,13 +253,17 @@ pub async fn reindex_tagger_tags(
         ));
     }
 
+    let other_models_installed =
+        ModelId::PpOcrV6s.is_installed(&root) || active_sem.is_installed(&root);
+    let mark_done_if_untagged = !other_models_installed;
+
     let model_id_str = active_tagger.as_str().to_string();
     let targets: Vec<(i64, String)> = {
         let conn = state.db.lock();
         let sql = if force_all {
-            "SELECT id, file_path FROM images ORDER BY id ASC"
+            "SELECT id, file_path FROM images WHERE tag_status != 'processing' ORDER BY id ASC"
         } else {
-            "SELECT id, file_path FROM images WHERE tagger_model_id != ?1 ORDER BY id ASC"
+            "SELECT id, file_path FROM images WHERE tagger_model_id != ?1 AND tag_status != 'processing' ORDER BY id ASC"
         };
         let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
         let mapped = if force_all {
@@ -287,19 +302,34 @@ pub async fn reindex_tagger_tags(
     let updated = tokio::task::spawn_blocking(move || -> Result<usize, String> {
         let mut done = 0usize;
         for (idx, (image_id, fpath)) in targets.iter().enumerate() {
+            if st.worker_paused.load(Ordering::SeqCst) {
+                break;
+            }
             let p = Path::new(fpath);
             if p.is_file() {
                 if let Ok(img) = crate::indexer::media::decode_image_forgiving(p) {
                     let tag_res = {
                         let mut ai = st.ai.lock();
+                        if ai.tagger_model() != active_tagger {
+                            break;
+                        }
                         ai.analyze_tagger_only(&img)
                     };
                     if let Ok(Some((run_model, out))) = tag_res {
-                        {
+                        let saved = {
                             let conn = st.db.lock();
-                            let _ = persist_tagger_only(&conn, *image_id, run_model, &out);
+                            persist_tagger_only(
+                                &conn,
+                                *image_id,
+                                run_model,
+                                &out,
+                                mark_done_if_untagged,
+                            )
+                            .unwrap_or(false)
+                        };
+                        if saved {
+                            done += 1;
                         }
-                        done += 1;
                     }
                 }
             }
@@ -406,6 +436,9 @@ pub async fn reindex_semantic_embeddings(
     let updated = tokio::task::spawn_blocking(move || -> Result<usize, String> {
         let mut done = 0usize;
         for (idx, (image_id, fpath, ocr_full_text, tag_status)) in targets.iter().enumerate() {
+            if st.worker_paused.load(Ordering::SeqCst) {
+                break;
+            }
             let known_ocr_chars = if !ocr_full_text.is_empty() {
                 Some(count_ocr_alnum_chars(ocr_full_text))
             } else if ocr_installed && tag_status == "done" {
@@ -419,18 +452,24 @@ pub async fn reindex_semantic_embeddings(
                 if let Ok(img) = crate::indexer::media::decode_image_forgiving(p) {
                     let sem_res = {
                         let mut ai = st.ai.lock();
+                        if ai.semantic_model() != active_model {
+                            break;
+                        }
                         ai.analyze_semantic_only(&img, known_ocr_chars)
                     };
                     if let Ok(Some((run_model, emb, zs_tags))) = sem_res {
                         let run_mid = run_model.as_str();
-                        {
+                        let saved = {
                             let conn = st.db.lock();
-                            let _ = persist_semantic_only(&conn, *image_id, run_mid, &emb, &zs_tags);
+                            persist_semantic_only(&conn, *image_id, run_mid, &emb, &zs_tags)
+                                .unwrap_or(false)
+                        };
+                        if saved {
+                            st.vector_index
+                                .write()
+                                .upsert_for_model(run_mid, *image_id, &emb);
+                            done += 1;
                         }
-                        if st.active_semantic_model() == run_model {
-                            st.vector_index.write().upsert(*image_id, &emb);
-                        }
-                        done += 1;
                     }
                 }
             }

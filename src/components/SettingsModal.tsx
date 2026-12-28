@@ -198,9 +198,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [confirmClearDb, setConfirmClearDb] = useState(false);
   const [clearingDb, setClearingDb] = useState(false);
   const debounceRef = useRef<number | null>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
+      wasOpenRef.current = true;
       setTab(initialTab);
       setDraftThresholds(thresholds);
       setDraftRules(tagRules);
@@ -212,8 +214,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           setDraftCustomText(dto.text);
         })
         .catch(() => {});
+    } else if (!open && wasOpenRef.current) {
+      wasOpenRef.current = false;
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+        debounceRef.current = null;
+      }
     }
   }, [open, initialTab, thresholds, tagRules]);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current !== null) {
+        window.clearTimeout(debounceRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;

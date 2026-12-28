@@ -69,7 +69,8 @@ pub fn queue_all_untagged(state: State<'_, Arc<SharedState>>) -> Result<usize, S
         let conn = state.db.lock();
         conn.execute(
             "UPDATE images SET tag_status = 'pending', tag_error = ''
-             WHERE tag_status IN ('untagged', 'error') OR tagged_at IS NULL",
+             WHERE tag_status != 'processing'
+               AND (tag_status IN ('untagged', 'error') OR tagged_at IS NULL)",
             [],
         )
         .map_err(|e| e.to_string())?
@@ -389,38 +390,97 @@ pub async fn trash_images(
             }
         }
 
-        let mut trashed_ids = Vec::with_capacity(targets.len());
+        let mut trashed: Vec<(i64, String)> = Vec::with_capacity(targets.len());
+        let mut first_error: Option<String> = None;
+
         for (id, file_path, thumb_path) in targets {
             let p = Path::new(&file_path);
             if p.exists() {
-                trash::delete(p).map_err(|e| {
-                    format!("Failed to move '{}' to Recycle Bin: {e}", p.display())
-                })?;
+                if let Err(e) = trash::delete(p) {
+                    if first_error.is_none() {
+                        first_error = Some(format!(
+                            "Failed to move '{}' to Recycle Bin: {e}",
+                            p.display()
+                        ));
+                    }
+                    continue;
+                }
             }
-            if !thumb_path.is_empty() {
-                let resolved_tp = resolve_thumbnail_path(&thumb_path, &state_clone.thumb_dir);
-                let _ = std::fs::remove_file(&resolved_tp);
-            }
-            trashed_ids.push(id);
+            trashed.push((id, thumb_path));
         }
 
-        if !trashed_ids.is_empty() {
-            {
+        if !trashed.is_empty() {
+            let unreferenced_thumbs: Vec<String> = {
                 let conn = state_clone.db.lock();
-                for &id in &trashed_ids {
+                let _ = conn.execute_batch("SAVEPOINT sp_trash_images");
+                for &(id, _) in &trashed {
                     let _ = conn.execute("DELETE FROM images_fts WHERE rowid = ?1", params![id]);
                     let _ = conn.execute("DELETE FROM image_tags WHERE image_id = ?1", params![id]);
                     let _ = conn.execute("DELETE FROM images WHERE id = ?1", params![id]);
                 }
                 let _ = prune_orphan_tags(&conn);
+                let _ = conn.execute_batch("RELEASE SAVEPOINT sp_trash_images");
+
+                // Collect all resolved thumbnail paths still used by surviving duplicate images
+                let surviving_thumbs: std::collections::HashSet<String> = conn
+                    .prepare("SELECT DISTINCT thumbnail_path FROM images WHERE thumbnail_path != ''")
+                    .ok()
+                    .and_then(|mut s| {
+                        s.query_map([], |r| r.get::<_, String>(0))
+                            .ok()
+                            .map(|rows| {
+                                rows.flatten()
+                                    .map(|tp| {
+                                        let res = resolve_thumbnail_path(&tp, &state_clone.thumb_dir);
+                                        if cfg!(windows) {
+                                            res.replace('/', "\\").to_lowercase()
+                                        } else {
+                                            res
+                                        }
+                                    })
+                                    .collect()
+                            })
+                    })
+                    .unwrap_or_default();
+
+                trashed
+                    .iter()
+                    .filter_map(|(_, tp)| {
+                        if tp.trim().is_empty() {
+                            return None;
+                        }
+                        let resolved = resolve_thumbnail_path(tp, &state_clone.thumb_dir);
+                        let key = if cfg!(windows) {
+                            resolved.replace('/', "\\").to_lowercase()
+                        } else {
+                            resolved.clone()
+                        };
+                        if surviving_thumbs.contains(&key) {
+                            None
+                        } else {
+                            Some(resolved)
+                        }
+                    })
+                    .collect()
+            };
+
+            for resolved_tp in unreferenced_thumbs {
+                let _ = std::fs::remove_file(&resolved_tp);
             }
+
             let mut v = state_clone.vector_index.write();
-            for &id in &trashed_ids {
+            for &(id, _) in &trashed {
                 v.remove(id);
             }
         }
 
-        Ok(trashed_ids.len())
+        if let Some(err) = first_error {
+            if trashed.is_empty() {
+                return Err(err);
+            }
+        }
+
+        Ok(trashed.len())
     })
     .await
     .map_err(|e| e.to_string())?

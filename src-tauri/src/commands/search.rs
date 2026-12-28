@@ -1,6 +1,6 @@
 use crate::db::{
-    count_missing_embeddings, list_smart_views, resolve_thumbnail_path, search_images,
-    vector_index::encode_f32_blob, SearchParams, SearchResponse, SmartView,
+    count_missing_embeddings, list_smart_views, matching_filter_image_ids, resolve_thumbnail_path,
+    search_images, vector_index::encode_f32_blob, SearchParams, SearchResponse, SmartView,
 };
 use crate::state::SharedState;
 use rusqlite::params;
@@ -36,7 +36,19 @@ pub async fn query_images(
 
         match encoded {
             Ok(Some(q_vec)) => {
-                let raw_hits = state.vector_index.read().search(&q_vec, 300, f32::MIN);
+                let allowed_ids = {
+                    let conn = state.db.lock();
+                    matching_filter_image_ids(&conn, &params).ok()
+                };
+                let all_hits = state.vector_index.read().search(&q_vec, usize::MAX, f32::MIN);
+                let raw_hits: Vec<(i64, f32)> = match allowed_ids {
+                    Some(ref allowed) => all_hits
+                        .into_iter()
+                        .filter(|(id, _)| allowed.contains(id))
+                        .take(300)
+                        .collect(),
+                    None => all_hits.into_iter().take(300).collect(),
+                };
                 if let Some(&(_, best_score)) = raw_hits.first() {
                     let cutoff = best_score - 0.12;
                     let filtered: Vec<(i64, f32)> = raw_hits
@@ -167,19 +179,23 @@ pub async fn find_similar_images(
 
             if let Some((run_mid, emb)) = computed {
                 let blob = encode_f32_blob(&emb);
-                {
+                let saved = {
                     let conn = state.db.lock();
-                    let _ = conn.execute(
+                    conn.execute(
                         "INSERT INTO image_embeddings (image_id, model_id, dim, vector)
                          VALUES (?1, ?2, ?3, ?4)
                          ON CONFLICT(image_id, model_id) DO UPDATE SET dim = excluded.dim, vector = excluded.vector",
                         params![image_id, run_mid, emb.len() as i64, blob],
-                    );
+                    )
+                    .is_ok()
+                };
+                if saved {
+                    state
+                        .vector_index
+                        .write()
+                        .upsert_for_model(&run_mid, image_id, &emb);
+                    anchor_vec = Some(emb);
                 }
-                if state.active_semantic_model().as_str() == run_mid {
-                    state.vector_index.write().upsert(image_id, &emb);
-                }
-                anchor_vec = Some(emb);
             }
         }
     }
@@ -196,7 +212,28 @@ pub async fn find_similar_images(
         });
     };
 
-    let raw_hits = state.vector_index.read().search(&q_vec, 250, f32::MIN);
+    let search_params = SearchParams {
+        query: String::new(),
+        semantic: true,
+        folder_id,
+        hide_nsfw,
+        limit: Some(250),
+        ..SearchParams::default()
+    };
+
+    let allowed_ids = {
+        let conn = state.db.lock();
+        matching_filter_image_ids(&conn, &search_params).ok()
+    };
+    let all_hits = state.vector_index.read().search(&q_vec, usize::MAX, f32::MIN);
+    let raw_hits: Vec<(i64, f32)> = match allowed_ids {
+        Some(ref allowed) => all_hits
+            .into_iter()
+            .filter(|(id, _)| *id == image_id || allowed.contains(id))
+            .take(250)
+            .collect(),
+        None => all_hits.into_iter().take(250).collect(),
+    };
     let second_best = raw_hits
         .iter()
         .find(|&&(id, _)| id != image_id)
@@ -208,15 +245,6 @@ pub async fn find_similar_images(
         .into_iter()
         .filter(|&(id, s)| id == image_id || s >= cutoff)
         .collect();
-
-    let search_params = SearchParams {
-        query: String::new(),
-        semantic: true,
-        folder_id,
-        hide_nsfw,
-        limit: Some(250),
-        ..SearchParams::default()
-    };
 
     let conn = state.db.lock();
     let mut images =

@@ -110,6 +110,26 @@ jobs:
           $delim = "EOF_NOTES_$([guid]::NewGuid().ToString('N'))"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "body<<$delim`n$notes`n$delim"
 
+      - name: Stage DirectML.dll for Tauri NSIS and MSI installers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release --manifest-path src-tauri/Cargo.toml -p ort-sys
+          $dmlPath = "src-tauri\target\release\DirectML.dll"
+          if (-not (Test-Path $dmlPath)) {
+            throw "DirectML.dll not found at $dmlPath after ort-sys build"
+          }
+          $dmlItem = Get-Item $dmlPath
+          $realDml = if ($dmlItem.Target) { ($dmlItem.Target | Select-Object -First 1) } else { $dmlItem.FullName }
+          $resDir = Join-Path $PWD "src-tauri\resources"
+          New-Item -ItemType Directory -Force -Path $resDir | Out-Null
+          $resDest = Join-Path $resDir "DirectML.dll"
+          [System.IO.File]::Copy($realDml, $resDest, $true)
+          if ((Get-Item $resDest).Length -lt 100000) {
+            throw "Staged DirectML.dll at $resDest is invalid or empty!"
+          }
+          Write-Host "Staged DirectML.dll ($((Get-Item $resDest).Length) bytes) for Tauri installer bundling"
+
       - name: Build and publish Tauri Windows installers (.exe & .msi)
         id: tauri_release
         uses: tauri-apps/tauri-action@v0

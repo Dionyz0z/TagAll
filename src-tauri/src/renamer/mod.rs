@@ -279,64 +279,161 @@ pub fn build_booru_filename(
         opts.template.trim()
     };
 
-    let mut base = tpl
+    let mut raw_base = tpl
         .replace("{id}", &id_token)
         .replace("{tags}", &tags_joined)
         .replace("{orig}", &sanitize_filename_token(stem));
 
     // Clean up leading/trailing/double underscores when {tags} is empty
-    while base.contains("__") {
-        base = base.replace("__", "_");
+    while raw_base.contains("__") {
+        raw_base = raw_base.replace("__", "_");
     }
-    base = base.trim_matches('_').to_string();
-    if base.is_empty() {
-        base = id_token;
-    }
+    let mut base = sanitize_filename_stem(&raw_base, &id_token);
 
-    // Respect Windows MAX_PATH safely
+    // Respect Windows MAX_PATH safely on valid UTF-8 char boundaries
     let parent_len = current_file_path
         .parent()
         .map(|p| p.to_string_lossy().len())
         .unwrap_or(0);
     let max_stem_len = 238usize.saturating_sub(parent_len + ext.len() + 6).max(24);
     if base.len() > max_stem_len {
-        base.truncate(max_stem_len);
+        truncate_utf8_boundary(&mut base, max_stem_len);
         if let Some(last_us) = base.rfind('_') {
             if last_us >= 8 {
                 base.truncate(last_us);
             }
         }
+        base = sanitize_filename_stem(&base, &id_token);
     }
 
     format!("{base}.{ext}")
+}
+
+fn truncate_utf8_boundary(s: &mut String, max_bytes: usize) {
+    if s.len() <= max_bytes {
+        return;
+    }
+    let mut cut = max_bytes;
+    while cut > 0 && !s.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    s.truncate(cut);
+}
+
+fn sanitize_filename_stem(raw: &str, fallback: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.chars() {
+        if ch.is_control()
+            || matches!(
+                ch,
+                '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'
+            )
+        {
+            if !prev_us && !out.is_empty() {
+                out.push('_');
+                prev_us = true;
+            }
+        } else if ch == '_' || ch.is_whitespace() {
+            if !prev_us && !out.is_empty() {
+                out.push('_');
+                prev_us = true;
+            }
+        } else {
+            out.push(ch);
+            prev_us = false;
+        }
+    }
+
+    // Collapse any `..` runs and strip leading/trailing underscores, dots, and spaces (invalid on Windows NTFS)
+    while out.contains("..") {
+        out = out.replace("..", "_");
+    }
+    let trimmed = out.trim_matches(|c: char| c == '_' || c == '.' || c.is_whitespace());
+    let mut clean = if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    };
+
+    let upper = clean.to_ascii_uppercase();
+    if matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    ) {
+        clean = format!("_{clean}");
+    }
+    clean
+}
+
+fn normalized_path_key(p: &Path) -> String {
+    if cfg!(windows) {
+        p.to_string_lossy().replace('/', "\\").to_lowercase()
+    } else {
+        p.to_string_lossy().to_string()
+    }
+}
+
+fn paths_refer_to_same_entry(a: &Path, b: &Path) -> bool {
+    normalized_path_key(a) == normalized_path_key(b)
 }
 
 fn resolve_non_colliding_path(
     parent: &Path,
     desired_filename: &str,
     current_path: &Path,
-    reserved_in_batch: &HashSet<PathBuf>,
+    reserved_in_batch: &HashSet<String>,
 ) -> PathBuf {
-    let initial = parent.join(desired_filename);
-    if initial == current_path
-        || (!initial.exists() && !reserved_in_batch.contains(&initial))
+    let safe_name = Path::new(desired_filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("image.png");
+    let initial = parent.join(safe_name);
+    let initial_key = normalized_path_key(&initial);
+
+    if !reserved_in_batch.contains(&initial_key)
+        && (paths_refer_to_same_entry(&initial, current_path) || !initial.exists())
     {
         return initial;
     }
 
-    let p = Path::new(desired_filename);
+    let p = Path::new(safe_name);
     let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
     let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("png");
 
     for suffix in 2..10000 {
         let candidate = parent.join(format!("{stem}_{suffix}.{ext}"));
-        if candidate == current_path
-            || (!candidate.exists() && !reserved_in_batch.contains(&candidate))
+        let cand_key = normalized_path_key(&candidate);
+        if !reserved_in_batch.contains(&cand_key)
+            && (paths_refer_to_same_entry(&candidate, current_path) || !candidate.exists())
         {
             return candidate;
         }
     }
-    initial
+
+    let unique_tail = &Uuid::new_v4().simple().to_string()[..8];
+    parent.join(format!("{stem}_{unique_tail}.{ext}"))
 }
 
 fn load_candidates_for_image(conn: &Connection, image_id: i64) -> Result<Vec<CandidateTag>> {
@@ -364,7 +461,7 @@ pub fn preview_rename(
     opts: &RenameOptions,
 ) -> Result<Vec<RenamePreviewItem>> {
     let mut previews = Vec::with_capacity(image_ids.len());
-    let mut reserved: HashSet<PathBuf> = HashSet::new();
+    let mut reserved: HashSet<String> = HashSet::new();
 
     for &image_id in image_ids {
         let row: Option<(String, String)> = conn
@@ -387,7 +484,7 @@ pub fn preview_rename(
         let candidates = load_candidates_for_image(conn, image_id)?;
         let desired_name = build_booru_filename(image_id, &old_path, &candidates, opts);
         let new_path = resolve_non_colliding_path(parent, &desired_name, &old_path, &reserved);
-        reserved.insert(new_path.clone());
+        reserved.insert(normalized_path_key(&new_path));
 
         let new_name = new_path
             .file_name()
@@ -430,6 +527,14 @@ pub fn execute_batch_rename(
             continue;
         }
 
+        let is_case_only = paths_refer_to_same_entry(old_p, new_p);
+        if !is_case_only && new_p.exists() {
+            return Err(anyhow!(
+                "Refusing to overwrite existing destination file: {}",
+                item.new_path
+            ));
+        }
+
         std::fs::rename(old_p, new_p).with_context(|| {
             format!(
                 "Failed to rename file: {} -> {}",
@@ -437,16 +542,39 @@ pub fn execute_batch_rename(
             )
         })?;
 
-        conn.execute(
-            "UPDATE images SET file_path = ?1, file_name = ?2 WHERE id = ?3",
-            params![item.new_path, item.new_name, item.image_id],
-        )?;
-        conn.execute(
-            "INSERT INTO rename_history (batch_id, image_id, old_path, new_path, undone)
-             VALUES (?1, ?2, ?3, ?4, 0)",
-            params![batch_id, item.image_id, item.old_path, item.new_path],
-        )?;
-        sync_image_fts(conn, item.image_id)?;
+        let db_res = (|| -> Result<()> {
+            conn.execute_batch("SAVEPOINT sp_batch_rename_item")?;
+            let step = (|| -> Result<()> {
+                conn.execute(
+                    "UPDATE images SET file_path = ?1, file_name = ?2 WHERE id = ?3",
+                    params![item.new_path, item.new_name, item.image_id],
+                )?;
+                conn.execute(
+                    "INSERT INTO rename_history (batch_id, image_id, old_path, new_path, undone)
+                     VALUES (?1, ?2, ?3, ?4, 0)",
+                    params![batch_id, item.image_id, item.old_path, item.new_path],
+                )?;
+                sync_image_fts(conn, item.image_id)?;
+                Ok(())
+            })();
+            match step {
+                Ok(()) => {
+                    conn.execute_batch("RELEASE SAVEPOINT sp_batch_rename_item")?;
+                    Ok(())
+                }
+                Err(e) => {
+                    let _ = conn.execute_batch(
+                        "ROLLBACK TO SAVEPOINT sp_batch_rename_item; RELEASE SAVEPOINT sp_batch_rename_item;",
+                    );
+                    Err(e)
+                }
+            }
+        })();
+
+        if let Err(db_err) = db_res {
+            let _ = std::fs::rename(new_p, old_p);
+            return Err(db_err);
+        }
         renamed_count += 1;
     }
 
@@ -473,23 +601,63 @@ pub fn undo_rename_batch(conn: &Connection, batch_id: &str) -> Result<usize> {
 
     let mut restored = 0usize;
     for (hist_id, image_id, old_path, new_path) in rows {
+        // Verify this image still currently resides at `new_path` in SQLite before touching disk
+        let current_db_path: Option<String> = conn
+            .query_row(
+                "SELECT file_path FROM images WHERE id = ?1",
+                params![image_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(cur_db_str) = current_db_path else {
+            continue;
+        };
         let cur = Path::new(&new_path);
+        if !paths_refer_to_same_entry(Path::new(&cur_db_str), cur) {
+            continue;
+        }
+
         let target = Path::new(&old_path);
-        if cur.exists() && !target.exists() {
+        let is_case_only = paths_refer_to_same_entry(cur, target);
+        if cur.exists() && (is_case_only || !target.exists()) {
             std::fs::rename(cur, target)?;
             let old_name = target
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            conn.execute(
-                "UPDATE images SET file_path = ?1, file_name = ?2 WHERE id = ?3",
-                params![old_path, old_name, image_id],
-            )?;
-            conn.execute(
-                "UPDATE rename_history SET undone = 1 WHERE id = ?1",
-                params![hist_id],
-            )?;
-            sync_image_fts(conn, image_id)?;
+
+            let db_res = (|| -> Result<()> {
+                conn.execute_batch("SAVEPOINT sp_undo_rename_item")?;
+                let step = (|| -> Result<()> {
+                    conn.execute(
+                        "UPDATE images SET file_path = ?1, file_name = ?2 WHERE id = ?3",
+                        params![old_path, old_name, image_id],
+                    )?;
+                    conn.execute(
+                        "UPDATE rename_history SET undone = 1 WHERE id = ?1",
+                        params![hist_id],
+                    )?;
+                    sync_image_fts(conn, image_id)?;
+                    Ok(())
+                })();
+                match step {
+                    Ok(()) => {
+                        conn.execute_batch("RELEASE SAVEPOINT sp_undo_rename_item")?;
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let _ = conn.execute_batch(
+                            "ROLLBACK TO SAVEPOINT sp_undo_rename_item; RELEASE SAVEPOINT sp_undo_rename_item;",
+                        );
+                        Err(e)
+                    }
+                }
+            })();
+
+            if let Err(db_err) = db_res {
+                let _ = std::fs::rename(target, cur);
+                return Err(db_err);
+            }
             restored += 1;
         }
     }
@@ -513,12 +681,32 @@ pub fn undo_last_rename_for_image(conn: &Connection, image_id: i64) -> Result<Op
         return Ok(None);
     };
 
+    let current_db_path: Option<String> = conn
+        .query_row(
+            "SELECT file_path FROM images WHERE id = ?1",
+            params![image_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(cur_db_str) = current_db_path else {
+        return Ok(None);
+    };
+
     let cur = Path::new(&new_path);
+    if !paths_refer_to_same_entry(Path::new(&cur_db_str), cur) {
+        return Err(anyhow!(
+            "Image was renamed externally or in a newer operation (expected {}, current {})",
+            new_path,
+            cur_db_str
+        ));
+    }
+
     let target = Path::new(&old_path);
     if !cur.exists() {
         return Err(anyhow!("Current file no longer exists: {}", new_path));
     }
-    if target.exists() {
+    let is_case_only = paths_refer_to_same_entry(cur, target);
+    if !is_case_only && target.exists() {
         return Err(anyhow!(
             "Target file already exists at the old path: {}",
             old_path
@@ -530,15 +718,39 @@ pub fn undo_last_rename_for_image(conn: &Connection, image_id: i64) -> Result<Op
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    conn.execute(
-        "UPDATE images SET file_path = ?1, file_name = ?2 WHERE id = ?3",
-        params![old_path, old_name, image_id],
-    )?;
-    conn.execute(
-        "UPDATE rename_history SET undone = 1 WHERE id = ?1",
-        params![hist_id],
-    )?;
-    sync_image_fts(conn, image_id)?;
+
+    let db_res = (|| -> Result<()> {
+        conn.execute_batch("SAVEPOINT sp_undo_single_rename")?;
+        let step = (|| -> Result<()> {
+            conn.execute(
+                "UPDATE images SET file_path = ?1, file_name = ?2 WHERE id = ?3",
+                params![old_path, old_name, image_id],
+            )?;
+            conn.execute(
+                "UPDATE rename_history SET undone = 1 WHERE id = ?1",
+                params![hist_id],
+            )?;
+            sync_image_fts(conn, image_id)?;
+            Ok(())
+        })();
+        match step {
+            Ok(()) => {
+                conn.execute_batch("RELEASE SAVEPOINT sp_undo_single_rename")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT sp_undo_single_rename; RELEASE SAVEPOINT sp_undo_single_rename;",
+                );
+                Err(e)
+            }
+        }
+    })();
+
+    if let Err(db_err) = db_res {
+        let _ = std::fs::rename(target, cur);
+        return Err(db_err);
+    }
 
     Ok(Some(old_name))
 }
@@ -692,5 +904,63 @@ mod tests {
             &no_char_opts,
         );
         assert_eq!(without_char, "42_1girl_sharp_teeth.png");
+    }
+
+    #[test]
+    fn test_case_only_rename_no_spurious_suffix_and_utf8_template_safety() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let p1 = dir.path().join("101_Meme.PNG");
+        std::fs::write(&p1, b"case_test")?;
+
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute(
+            "INSERT INTO folders (path) VALUES (?1)",
+            params![dir.path().to_string_lossy().to_string()],
+        )?;
+        let fid = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (101, ?1, ?2, '101_Meme.PNG', '101_Meme.PNG', 'h_case')",
+            params![fid, p1.to_string_lossy().to_string()],
+        )?;
+        let t_meme = ensure_tag(&conn, "meme", "general")?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (101, ?1, 'confirmed', 'manual', 1.0)",
+            params![t_meme],
+        )?;
+
+        let previews = preview_rename(&conn, &[101], &RenameOptions::default())?;
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[0].new_name, "101_meme.png");
+
+        // Multi-byte UTF-8 + traversal characters in template near MAX_PATH must never panic or escape parent
+        let evil_opts = RenameOptions {
+            template: format!("..\\/../{}_{{id}}_{{tags}}", "äöüß🔥".repeat(60)),
+            ..RenameOptions::default()
+        };
+        let utf8_name = build_booru_filename(101, &p1, &[], &evil_opts);
+        assert!(!utf8_name.contains('/') && !utf8_name.contains('\\') && !utf8_name.contains(".."));
+        assert!(utf8_name.ends_with(".png"));
+
+        // Verify undo refuses to move an unrelated file if image 101's DB path later changed
+        let res = execute_batch_rename(&conn, &[101], &RenameOptions::default())?;
+        assert_eq!(res.renamed_count, 1);
+
+        let moved_again = dir.path().join("101_other_location.png");
+        std::fs::rename(dir.path().join("101_meme.png"), &moved_again)?;
+        conn.execute(
+            "UPDATE images SET file_path = ?1, file_name = '101_other_location.png' WHERE id = 101",
+            params![moved_again.to_string_lossy().to_string()],
+        )?;
+        // Unrelated file now occupies 101_meme.png
+        let bystander = dir.path().join("101_meme.png");
+        std::fs::write(&bystander, b"bystander_data")?;
+
+        let undone = undo_rename_batch(&conn, &res.batch_id)?;
+        assert_eq!(undone, 0);
+        assert_eq!(std::fs::read(&bystander)?, b"bystander_data");
+        Ok(())
     }
 }

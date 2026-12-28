@@ -42,21 +42,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     };
   }, []);
 
-  const handleDragMouseDown = (e: React.MouseEvent) => {
-    if (e.button !== 0) return;
-    if (e.detail === 2) {
-      appWindow.toggleMaximize().catch(() => {});
-    } else {
-      appWindow.startDragging().catch(() => {});
-    }
-  };
-
   return (
     <div className="h-8 w-full bg-[#111113] border-b border-white/[0.06] flex items-center justify-between select-none shrink-0 z-50">
-      {/* Draggable Brand + Breadcrumb Area */}
+      {/* Draggable Brand + Breadcrumb Area (Tauri v2 natively handles drag + double-click maximize via data-tauri-drag-region) */}
       <div
         data-tauri-drag-region
-        onMouseDown={handleDragMouseDown}
         className="flex-1 h-full px-3 flex items-center gap-2 min-w-0 cursor-default"
       >
         <img

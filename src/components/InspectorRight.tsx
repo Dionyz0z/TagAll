@@ -260,6 +260,12 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
     setShowAllUncertain(false);
   }, [detail?.id]);
 
+  // Keep rating synchronized when background AI tagging updates the active image
+  useEffect(() => {
+    if (!detail) return;
+    setRating(detail.rating || "general");
+  }, [detail?.id, detail?.rating]);
+
   // Refresh live Booru rename preview whenever tags or options change
   useEffect(() => {
     if (!detail) {
