@@ -32,7 +32,7 @@
 - **Keeps your folders clean:** Works in-place without moving files or cluttering your folders with `.txt` / `.xmp` sidecars.
 - **Built for browsing, not camera rolls:** Smooth masonry gallery (no cropped heads on portrait images), custom **Smart Views**, NSFW blur/filter, similar-image search, color palettes, right-click menu, and an English / German UI.
 - **Smart Booru-Style Renamer (with 1-Click Undo):** Turn ugly hashes or `Screenshot_2026...png` into clean filenames like `21009_1girl_animal_ears_bangs_black_hair_blush.png` — with live preview and instant batch rollback.
-- **Runs on almost any Windows GPU:** Works out of the box on **NVIDIA, AMD, and Intel** GPUs (no CUDA or ROCm install needed). Measured under **3.5 GB peak VRAM** with all models loaded (smallest models), includes a **Free VRAM** button, and falls back to CPU automatically.
+- **Runs on almost any Windows GPU:** Works out of the box on **NVIDIA, AMD, and Intel** GPUs (no CUDA or ROCm install needed). Measured at **~2.0 GB loaded VRAM** with the default models, includes a **Free VRAM** button, and falls back to CPU automatically.
 
 ## Requirements
 

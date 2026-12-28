@@ -78,7 +78,6 @@ function formatApproxSize(mb: number): string {
   return `~${mb} MB`;
 }
 
-const APP_VRAM_OVERHEAD_GB = 0.4;
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 
 function shortBudgetModelName(id: string, fallback: string): string {
@@ -448,17 +447,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       ? Math.max(0, gpuTotalGb - gpuSystemGb)
       : null;
 
-  const tagallCurrentPeakGb =
+  const baseEstimatedTagallGb =
     modelVramGb(baseTaggerObj) +
     modelVramGb(baseSemObj) +
-    (baseIncludeOcr ? modelVramGb(ocrModelObj) : 0) +
-    APP_VRAM_OVERHEAD_GB;
+    (baseIncludeOcr ? modelVramGb(ocrModelObj) : 0);
 
-  const tagallPreviewPeakGb =
+  const effEstimatedTagallGb =
     modelVramGb(effTaggerObj) +
     modelVramGb(effSemObj) +
-    (effIncludeOcr ? modelVramGb(ocrModelObj) : 0) +
-    APP_VRAM_OVERHEAD_GB;
+    (effIncludeOcr ? modelVramGb(ocrModelObj) : 0);
+
+  // When active models are already loaded in GPU VRAM, anchor directly to live DXGI `gpuAppGb`
+  // plus calibrated estimates for any not-yet-loaded active models, and add only the preset delta on hover.
+  const taggerLoaded = Boolean(baseTaggerObj?.loaded);
+  const semLoaded = Boolean(baseSemObj?.loaded);
+  const ocrLoaded = Boolean(baseIncludeOcr && ocrModelObj?.loaded);
+  const anyActiveLoaded =
+    (taggerLoaded || semLoaded || ocrLoaded) &&
+    gpuAppGb !== null &&
+    gpuAppGb >= 0.05;
+
+  const unloadedActiveEstGb =
+    (baseTaggerObj && !taggerLoaded ? modelVramGb(baseTaggerObj) : 0) +
+    (baseSemObj && !semLoaded ? modelVramGb(baseSemObj) : 0) +
+    (baseIncludeOcr && ocrModelObj && !ocrLoaded
+      ? modelVramGb(ocrModelObj)
+      : 0);
+
+  const tagallCurrentPeakGb =
+    anyActiveLoaded && gpuAppGb !== null
+      ? gpuAppGb + unloadedActiveEstGb
+      : baseEstimatedTagallGb;
+
+  const hoverDeltaGb = effEstimatedTagallGb - baseEstimatedTagallGb;
+  const tagallPreviewPeakGb = Math.max(0, tagallCurrentPeakGb + hoverDeltaGb);
 
   const currentPeakGb = gpuOtherAppsGb + tagallCurrentPeakGb;
   const previewPeakGb = gpuOtherAppsGb + tagallPreviewPeakGb;
@@ -990,6 +1012,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 effTaggerObj.name
                               )}{" "}
                               {modelVramGb(effTaggerObj).toFixed(1)}
+                              {!effSemObj && !(effIncludeOcr && ocrModelObj)
+                                ? " GB"
+                                : ""}
                             </span>
                           </span>
                         )}
@@ -1009,6 +1034,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 effSemObj.name
                               )}{" "}
                               {modelVramGb(effSemObj).toFixed(1)}
+                              {!(effIncludeOcr && ocrModelObj) ? " GB" : ""}
                             </span>
                           </>
                         )}
@@ -1023,16 +1049,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                   : "text-zinc-400"
                               }
                             >
-                              OCR {modelVramGb(ocrModelObj).toFixed(1)}
+                              OCR {modelVramGb(ocrModelObj).toFixed(1)} GB
                             </span>
                           </>
                         )}
-                        <span className="text-zinc-600">+</span>
-                        <span className="text-zinc-500">
-                          {t("settings.vramAppOverhead", {
-                            vram: `${APP_VRAM_OVERHEAD_GB.toFixed(1)} GB`,
-                          })}
-                        </span>
                       </div>
                     </div>
 

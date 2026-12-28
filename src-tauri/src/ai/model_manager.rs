@@ -199,32 +199,32 @@ impl ModelId {
 
     pub fn approx_vram_mb(&self) -> u32 {
         match self {
-            ModelId::PixaiTaggerV1 => 3000,
-            ModelId::CamieTaggerV2 => 1800,
-            ModelId::WdEva02LargeV3 => 1300,
-            ModelId::CaformerB36 => 900,
-            ModelId::PpOcrV6s => 400,
-            ModelId::Siglip2Giant => 7200,
-            ModelId::Siglip2So400m512 => 5000,
-            ModelId::Siglip2So400m => 4200,
-            ModelId::Siglip2Large => 3300,
-            ModelId::Siglip2Base => 1500,
+            ModelId::PixaiTaggerV1 => 1800,
+            ModelId::CamieTaggerV2 => 1400,
+            ModelId::WdEva02LargeV3 => 1100,
+            ModelId::CaformerB36 => 600,
+            ModelId::PpOcrV6s => 300,
+            ModelId::Siglip2Giant => 5400,
+            ModelId::Siglip2So400m512 => 3800,
+            ModelId::Siglip2So400m => 3200,
+            ModelId::Siglip2Large => 2500,
+            ModelId::Siglip2Base => 1100,
         }
     }
 
     pub fn vram_hint(&self) -> &'static str {
-        // Real DirectML Windows DX12 loaded GPU VRAM (FP16 weights + DirectML execution workspaces)
+        // Calibrated real DirectML Windows DX12 loaded GPU VRAM (FP16 / fused MHA with memory_pattern=false)
         match self {
-            ModelId::PixaiTaggerV1 => "~3.0 GB",
-            ModelId::CamieTaggerV2 => "~1.8 GB",
-            ModelId::WdEva02LargeV3 => "~1.3 GB",
-            ModelId::CaformerB36 => "~0.9 GB",
-            ModelId::PpOcrV6s => "~0.4 GB",
-            ModelId::Siglip2Giant => "~7.2 GB",
-            ModelId::Siglip2So400m512 => "~5.0 GB",
-            ModelId::Siglip2So400m => "~4.2 GB",
-            ModelId::Siglip2Large => "~3.3 GB",
-            ModelId::Siglip2Base => "~1.5 GB",
+            ModelId::PixaiTaggerV1 => "~1.8 GB",
+            ModelId::CamieTaggerV2 => "~1.4 GB",
+            ModelId::WdEva02LargeV3 => "~1.1 GB",
+            ModelId::CaformerB36 => "~0.6 GB",
+            ModelId::PpOcrV6s => "~0.3 GB",
+            ModelId::Siglip2Giant => "~5.4 GB",
+            ModelId::Siglip2So400m512 => "~3.8 GB",
+            ModelId::Siglip2So400m => "~3.2 GB",
+            ModelId::Siglip2Large => "~2.5 GB",
+            ModelId::Siglip2Base => "~1.1 GB",
         }
     }
 
@@ -357,6 +357,7 @@ pub struct ModelInfoDto {
     pub embedding_dim: Option<usize>,
     pub image_size: Option<u32>,
     pub installed: bool,
+    pub loaded: bool,
     pub indexed_count: i64,
     pub local_dir: String,
 }
@@ -375,6 +376,7 @@ pub struct DownloadProgressEvent {
 pub fn list_models_status(
     models_root: &Path,
     indexed_by_model: &HashMap<String, i64>,
+    loaded_models: &[ModelId],
 ) -> Vec<ModelInfoDto> {
     ModelId::all()
         .into_iter()
@@ -393,6 +395,7 @@ pub fn list_models_status(
                 embedding_dim: m.embedding_dim(),
                 image_size: m.model_image_size(),
                 installed: m.is_installed(models_root),
+                loaded: loaded_models.contains(&m),
                 indexed_count,
                 local_dir: dir.to_string_lossy().to_string(),
             }

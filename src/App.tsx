@@ -500,15 +500,18 @@ export const App: React.FC = () => {
 
     register<WorkerProgressPayload>("tagging://progress", (payload) => {
       setQueueStats(payload.stats);
-      setModelsOverview((prev) =>
-        prev
-          ? {
-              ...prev,
-              activeProvider: payload.activeProvider,
-              gpu: payload.gpu ?? prev.gpu,
-            }
-          : prev
-      );
+      setModelsOverview((prev) => {
+        if (!prev) return prev;
+        const isIdleUnloaded = payload.activeProvider.includes("Ready");
+        return {
+          ...prev,
+          activeProvider: payload.activeProvider,
+          gpu: payload.gpu ?? prev.gpu,
+          models: isIdleUnloaded
+            ? prev.models.map((m) => (m.loaded ? { ...m, loaded: false } : m))
+            : prev.models,
+        };
+      });
     });
     register<GpuVramInfoDto>("gpu://vram-updated", (payload) => {
       setModelsOverview((prev) =>

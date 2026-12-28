@@ -238,6 +238,7 @@ export interface ModelInfoDto {
   embeddingDim?: number | null;
   imageSize?: number | null;
   installed: boolean;
+  loaded?: boolean;
   indexedCount: number;
   localDir: string;
 }

@@ -36,13 +36,14 @@ pub struct SemanticReindexProgress {
 }
 
 fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, String> {
-    let (root, provider, active_tagger, active_sem) = {
+    let (root, provider, active_tagger, active_sem, loaded_models) = {
         let ai = state.ai.lock();
         (
             ai.models_root().to_path_buf(),
             ai.active_provider().to_string(),
             ai.tagger_model(),
             ai.semantic_model(),
+            ai.loaded_model_ids(),
         )
     };
 
@@ -94,7 +95,7 @@ fn build_models_overview(state: &SharedState) -> Result<ModelsOverviewDto, Strin
         .get(&active_sem_str)
         .copied()
         .unwrap_or(0);
-    let models = list_models_status(&root, &indexed_by_model);
+    let models = list_models_status(&root, &indexed_by_model, &loaded_models);
     let gpu = state.sample_gpu_vram();
 
     Ok(ModelsOverviewDto {

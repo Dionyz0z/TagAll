@@ -203,6 +203,20 @@ impl AiRuntime {
         &self.active_provider
     }
 
+    pub fn loaded_model_ids(&self) -> Vec<ModelId> {
+        let mut loaded = Vec::with_capacity(3);
+        if let Some(ref t) = self.caformer {
+            loaded.push(t.model_id());
+        }
+        if self.pp_ocr.is_some() {
+            loaded.push(ModelId::PpOcrV6s);
+        }
+        if let Some(ref s) = self.siglip2 {
+            loaded.push(s.model_id());
+        }
+        loaded
+    }
+
     pub fn unload_all(&mut self) {
         self.caformer = None;
         self.siglip2 = None;
