@@ -212,9 +212,18 @@ impl AiRuntime {
             loaded.push(ModelId::PpOcrV6s);
         }
         if let Some(ref s) = self.siglip2 {
-            loaded.push(s.model_id());
+            if s.has_vision() {
+                loaded.push(s.model_id());
+            }
         }
         loaded
+    }
+
+    pub fn is_semantic_text_loaded(&self) -> bool {
+        self.siglip2
+            .as_ref()
+            .map(|s| s.model_id() == self.semantic_model)
+            .unwrap_or(false)
     }
 
     pub fn unload_all(&mut self) {
@@ -256,7 +265,8 @@ impl AiRuntime {
         Ok(self.caformer.as_mut())
     }
 
-    pub fn ensure_siglip2(&mut self) -> Result<Option<&mut Siglip2Engine>> {
+    /// Ensures ONLY the SigLIP 2 text encoder & tokenizer are loaded in VRAM (fast path for `Meaning` search).
+    pub fn ensure_siglip2_text(&mut self) -> Result<Option<&mut Siglip2Engine>> {
         let target = self.semantic_model;
         if !target.is_installed(&self.models_root) {
             return Ok(None);
@@ -268,15 +278,30 @@ impl AiRuntime {
             .unwrap_or(true);
         if needs_load {
             let dir = self.models_root.join(target.folder_name());
-            let (engine, prov) = Siglip2Engine::load(
-                target,
-                &dir,
-                &self.concept_cache_dir,
-                &self.custom_concepts_text,
-                self.prefer_gpu,
-            )?;
+            let (engine, prov) = Siglip2Engine::load_text_only(target, &dir, self.prefer_gpu)?;
             self.active_provider = prov;
             self.siglip2 = Some(engine);
+        }
+        self.last_used = Instant::now();
+        Ok(self.siglip2.as_mut())
+    }
+
+    /// Ensures BOTH the SigLIP 2 text encoder AND vision encoder + zero-shot concept bank are loaded.
+    /// Reuses an already-preloaded text encoder without reloading it.
+    pub fn ensure_siglip2(&mut self) -> Result<Option<&mut Siglip2Engine>> {
+        if self.ensure_siglip2_text()?.is_none() {
+            return Ok(None);
+        }
+        let target = self.semantic_model;
+        let dir = self.models_root.join(target.folder_name());
+        let cache_dir = self.concept_cache_dir.clone();
+        let custom_txt = self.custom_concepts_text.clone();
+        let prefer_gpu = self.prefer_gpu;
+        if let Some(ref mut engine) = self.siglip2 {
+            if let Some(prov) = engine.ensure_vision(&dir, prefer_gpu)? {
+                self.active_provider = prov;
+            }
+            engine.ensure_concepts(&cache_dir, &custom_txt)?;
         }
         self.last_used = Instant::now();
         Ok(self.siglip2.as_mut())
@@ -297,7 +322,7 @@ impl AiRuntime {
     }
 
     pub fn encode_search_query(&mut self, query: &str) -> Result<Option<Vec<f32>>> {
-        let Some(siglip) = self.ensure_siglip2()? else {
+        let Some(siglip) = self.ensure_siglip2_text()? else {
             return Ok(None);
         };
         let vec = siglip.encode_text(query)?;

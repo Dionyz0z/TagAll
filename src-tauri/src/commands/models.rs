@@ -143,6 +143,7 @@ pub fn set_active_tagger_model(
 
 #[tauri::command]
 pub fn set_active_semantic_model(
+    app: AppHandle,
     state: State<'_, Arc<SharedState>>,
     model_id: String,
 ) -> Result<ModelsOverviewDto, String> {
@@ -151,10 +152,12 @@ pub fn set_active_semantic_model(
         return Err(format!("{model_id} is not a semantic search model"));
     }
 
-    {
+    let (sem, loaded) = {
         let mut ai = state.ai.lock();
         ai.set_semantic_model(model);
-    }
+        state.sync_semantic_cache_from_ai(&ai)
+    };
+    state.emit_semantic_status(&app, if loaded { "ready" } else { "idle" }, sem);
     {
         let conn = state.db.lock();
         set_setting(&conn, "semantic_model_id", model.as_str()).map_err(|e| e.to_string())?;
@@ -167,6 +170,7 @@ pub fn set_active_semantic_model(
 
 #[tauri::command]
 pub fn set_custom_models_dir(
+    app: AppHandle,
     state: State<'_, Arc<SharedState>>,
     path: String,
 ) -> Result<ModelsOverviewDto, String> {
@@ -180,10 +184,12 @@ pub fn set_custom_models_dir(
             set_setting(&conn, "models_dir", &path).map_err(|e| e.to_string())?;
         }
     }
-    {
+    let (sem, loaded) = {
         let mut ai = state.ai.lock();
         ai.set_models_root(target);
-    }
+        state.sync_semantic_cache_from_ai(&ai)
+    };
+    state.emit_semantic_status(&app, if loaded { "ready" } else { "idle" }, sem);
     if state.has_any_installed_model() {
         state.worker_wake.notify_one();
     }
@@ -232,6 +238,8 @@ pub async fn download_ai_model(
             || model == ModelId::PpOcrV6s
         {
             ai.unload_all();
+            let (sem, _) = state.sync_semantic_cache_from_ai(&ai);
+            state.emit_semantic_status(&app, "idle", sem);
         }
     }
 
@@ -246,7 +254,12 @@ pub async fn download_ai_model(
         let conn = state.db.lock();
         let _ = set_setting(&conn, "tagger_model_id", model.as_str());
     } else if model.is_semantic() {
-        state.ai.lock().set_semantic_model(model);
+        let (sem, loaded) = {
+            let mut ai = state.ai.lock();
+            ai.set_semantic_model(model);
+            state.sync_semantic_cache_from_ai(&ai)
+        };
+        state.emit_semantic_status(&app, if loaded { "ready" } else { "idle" }, sem);
         let conn = state.db.lock();
         let _ = set_setting(&conn, "semantic_model_id", model.as_str());
         let mut idx = state.vector_index.write();
@@ -480,7 +493,12 @@ pub async fn reindex_semantic_embeddings(
                         if ai.semantic_model() != active_model {
                             break;
                         }
-                        ai.analyze_semantic_only(&img, known_ocr_chars)
+                        let res = ai.analyze_semantic_only(&img, known_ocr_chars);
+                        let (sem, loaded) = st.sync_semantic_cache_from_ai(&ai);
+                        if loaded {
+                            st.emit_semantic_status(&app_h, "ready", sem);
+                        }
+                        res
                     };
                     if let Ok(Some((run_model, emb, zs_tags))) = sem_res {
                         let run_mid = run_model.as_str();
@@ -521,7 +539,16 @@ pub async fn reindex_semantic_embeddings(
 }
 
 #[tauri::command]
-pub fn unload_vram_models(state: State<'_, Arc<SharedState>>) -> Result<ModelsOverviewDto, String> {
-    state.ai.lock().unload_all();
+pub fn unload_vram_models(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<ModelsOverviewDto, String> {
+    let sem = {
+        let mut ai = state.ai.lock();
+        ai.unload_all();
+        let (sem, _) = state.sync_semantic_cache_from_ai(&ai);
+        sem
+    };
+    state.emit_semantic_status(&app, "idle", sem);
     build_models_overview(&state)
 }

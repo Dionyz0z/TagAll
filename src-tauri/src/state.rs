@@ -11,10 +11,23 @@ use crate::indexer::watcher::FolderWatcher;
 use anyhow::Result;
 use parking_lot::{Mutex, RwLock};
 use rusqlite::Connection;
+use serde::Serialize;
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc::UnboundedSender, Notify};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SemanticStatusEvent {
+    pub status: &'static str,
+    pub model_id: String,
+    pub model_name: String,
+}
 
 const DEFAULT_CUSTOM_TAGS_HEADER: &str = "\
 # TagAll Custom Zero-Shot Tags (SigLIP 2 — 0 MB extra VRAM)
@@ -32,6 +45,9 @@ pub struct SharedState {
     pub worker_wake: Notify,
     pub worker_paused: AtomicBool,
     pub worker_busy: AtomicBool,
+    pub semantic_text_loaded: AtomicBool,
+    pub cached_semantic_model: RwLock<ModelId>,
+    pub cached_models_root: RwLock<PathBuf>,
     pub active_downloads: Mutex<HashSet<ModelId>>,
     pub app_data_dir: PathBuf,
     pub custom_tags_path: PathBuf,
@@ -104,7 +120,7 @@ impl SharedState {
         }
 
         let ai = AiRuntime::new(
-            active_models_dir,
+            active_models_dir.clone(),
             concept_cache_dir,
             active_tagger_model,
             active_semantic_model,
@@ -121,6 +137,9 @@ impl SharedState {
             worker_wake: Notify::new(),
             worker_paused: AtomicBool::new(false),
             worker_busy: AtomicBool::new(false),
+            semantic_text_loaded: AtomicBool::new(false),
+            cached_semantic_model: RwLock::new(active_semantic_model),
+            cached_models_root: RwLock::new(active_models_dir),
             active_downloads: Mutex::new(HashSet::new()),
             app_data_dir,
             custom_tags_path,
@@ -129,8 +148,28 @@ impl SharedState {
         }))
     }
 
+    pub fn sync_semantic_cache_from_ai(&self, ai: &AiRuntime) -> (ModelId, bool) {
+        let sem = ai.semantic_model();
+        let loaded = ai.is_semantic_text_loaded();
+        *self.cached_semantic_model.write() = sem;
+        *self.cached_models_root.write() = ai.models_root().to_path_buf();
+        self.semantic_text_loaded.store(loaded, Ordering::Release);
+        (sem, loaded)
+    }
+
+    pub fn emit_semantic_status(&self, app: &AppHandle, status: &'static str, model: ModelId) {
+        let _ = app.emit(
+            "ai://semantic-status",
+            SemanticStatusEvent {
+                status,
+                model_id: model.as_str().to_string(),
+                model_name: model.display_name().to_string(),
+            },
+        );
+    }
+
     pub fn current_models_dir(&self) -> PathBuf {
-        self.ai.lock().models_root().to_path_buf()
+        self.cached_models_root.read().clone()
     }
 
     pub fn sample_gpu_vram(&self) -> Option<GpuVramInfoDto> {
@@ -142,7 +181,7 @@ impl SharedState {
     }
 
     pub fn active_semantic_model(&self) -> ModelId {
-        self.ai.lock().semantic_model()
+        *self.cached_semantic_model.read()
     }
 
     pub fn has_any_installed_model(&self) -> bool {

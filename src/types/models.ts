@@ -264,6 +264,12 @@ export interface DownloadProgressEvent {
   status: string;
 }
 
+export interface SemanticStatusEvent {
+  status: "idle" | "loading" | "ready";
+  modelId: string;
+  modelName: string;
+}
+
 export interface AppRuntimeInfo {
   version: string;
   portable: boolean;

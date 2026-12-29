@@ -370,6 +370,7 @@ pub fn run() {
             commands::tags::autocomplete_tags,
             commands::tags::rename_or_merge_library_tag,
             commands::tags::blacklist_library_tag,
+            commands::search::preload_semantic_model,
             commands::search::query_images,
             commands::search::find_similar_images,
             commands::search::get_smart_views,

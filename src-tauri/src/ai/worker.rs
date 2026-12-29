@@ -488,9 +488,16 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
                 // Unload ONNX sessions from GPU VRAM after 90s idle
                 let unloaded = {
                     let mut ai = state.ai.lock();
-                    ai.unload_if_idle(90)
+                    let did_unload = ai.unload_if_idle(90);
+                    if did_unload {
+                        let (sem, _) = state.sync_semantic_cache_from_ai(&ai);
+                        Some(sem)
+                    } else {
+                        None
+                    }
                 };
-                if unloaded {
+                if let Some(sem) = unloaded {
+                    state.emit_semantic_status(&app, "idle", sem);
                     let stats = {
                         let conn = state.db.lock();
                         get_queue_stats(&conn).unwrap_or_default()
@@ -558,11 +565,18 @@ pub fn spawn_background_worker(app: AppHandle, state: Arc<SharedState>) {
 
             // Run heavy image decode + ONNX DirectML inference on blocking thread pool
             let state_clone = Arc::clone(&state);
+            let app_for_sem = app.clone();
             let path_buf = PathBuf::from(&file_path);
             let infer_res = tokio::task::spawn_blocking(move || -> Result<ImageAiAnalysis> {
                 let img = crate::indexer::media::decode_image_forgiving(&path_buf)?;
                 let mut ai = state_clone.ai.lock();
-                ai.analyze_image(&img)
+                let was_loaded = ai.is_semantic_text_loaded();
+                let res = ai.analyze_image(&img);
+                let (sem, now_loaded) = state_clone.sync_semantic_cache_from_ai(&ai);
+                if !was_loaded && now_loaded {
+                    state_clone.emit_semantic_status(&app_for_sem, "ready", sem);
+                }
+                res
             })
             .await;
 

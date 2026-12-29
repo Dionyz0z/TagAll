@@ -139,6 +139,7 @@ export const api = {
     invoke<number>("blacklist_library_tag", { tagName }),
 
   // Search & Smart Views
+  preloadSemanticModel: () => invoke<boolean>("preload_semantic_model"),
   queryImages: (params: SearchParams) =>
     invoke<SearchResponse>("query_images", { params }),
   findSimilarImages: (

@@ -63,6 +63,8 @@ export const en: Record<string, string> = {
   "search.modeTags": "Tags",
   "search.modeMeaning": "Meaning",
   "search.modeMeaningTitle": "SigLIP 2 semantic search (English & German)",
+  "search.loadingSemanticModel": "Loading {name}...",
+  "search.semanticModelReady": "{name} · Ready in VRAM",
   "search.tagSuggestions": "Tag suggestions",
   "search.saveView": "Save current search as Smart View",
   "search.saveViewTitle": "Save Smart View",

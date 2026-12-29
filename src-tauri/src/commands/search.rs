@@ -4,8 +4,8 @@ use crate::db::{
 };
 use crate::state::SharedState;
 use rusqlite::params;
-use std::sync::Arc;
-use tauri::State;
+use std::sync::{atomic::Ordering, Arc};
+use tauri::{AppHandle, Emitter, State};
 
 fn build_semantic_query_text(raw: &str) -> String {
     raw.split_whitespace()
@@ -14,8 +14,55 @@ fn build_semantic_query_text(raw: &str) -> String {
         .join(" ")
 }
 
+/// Non-blocking warmup triggered as soon as the user switches to `Meaning` mode so the
+/// SigLIP 2 text encoder loads into GPU VRAM while the user is still typing their query.
+#[tauri::command]
+pub async fn preload_semantic_model(
+    app: AppHandle,
+    state: State<'_, Arc<SharedState>>,
+) -> Result<bool, String> {
+    let target_model = state.active_semantic_model();
+    let models_root = state.current_models_dir();
+    if !target_model.is_installed(&models_root) {
+        return Ok(false);
+    }
+    if state.semantic_text_loaded.load(Ordering::Acquire) {
+        state.emit_semantic_status(&app, "ready", target_model);
+        return Ok(true);
+    }
+
+    state.emit_semantic_status(&app, "loading", target_model);
+
+    let state_clone = Arc::clone(&state);
+    let (loaded_model, is_loaded, res) = tokio::task::spawn_blocking(move || {
+        let mut ai = state_clone.ai.lock();
+        let res = ai.ensure_siglip2_text().map(|opt| opt.is_some());
+        let (sem, loaded) = state_clone.sync_semantic_cache_from_ai(&ai);
+        (sem, loaded, res)
+    })
+    .await
+    .map_err(|e| {
+        state.emit_semantic_status(&app, "idle", target_model);
+        e.to_string()
+    })?;
+
+    state.emit_semantic_status(
+        &app,
+        if is_loaded { "ready" } else { "idle" },
+        loaded_model,
+    );
+    if is_loaded {
+        if let Some(gpu) = state.sample_gpu_vram() {
+            let _ = app.emit("gpu://vram-updated", gpu);
+        }
+    }
+
+    res.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn query_images(
+    app: AppHandle,
     state: State<'_, Arc<SharedState>>,
     params: SearchParams,
 ) -> Result<SearchResponse, String> {
@@ -25,14 +72,47 @@ pub async fn query_images(
 
     let clean_sem_query = build_semantic_query_text(&params.query);
     if params.semantic && !clean_sem_query.is_empty() {
+        let target_model = state.active_semantic_model();
+        let models_root = state.current_models_dir();
+        let emitted_loading = if target_model.is_installed(&models_root)
+            && !state.semantic_text_loaded.load(Ordering::Acquire)
+        {
+            state.emit_semantic_status(&app, "loading", target_model);
+            true
+        } else {
+            false
+        };
+
         let state_clone = Arc::clone(&state);
         let q_for_thread = clean_sem_query.clone();
-        let encoded = tokio::task::spawn_blocking(move || {
-            let mut ai = state_clone.ai.lock();
-            ai.encode_search_query(&q_for_thread)
-        })
-        .await
-        .map_err(|e| e.to_string())?;
+        let (already_loaded, loaded_model, now_loaded, encoded) =
+            tokio::task::spawn_blocking(move || {
+                let mut ai = state_clone.ai.lock();
+                let was_loaded = ai.is_semantic_text_loaded();
+                let enc = ai.encode_search_query(&q_for_thread);
+                let (sem, is_loaded) = state_clone.sync_semantic_cache_from_ai(&ai);
+                (was_loaded, sem, is_loaded, enc)
+            })
+            .await
+            .map_err(|e| {
+                if emitted_loading {
+                    state.emit_semantic_status(&app, "idle", target_model);
+                }
+                e.to_string()
+            })?;
+
+        if emitted_loading || (!already_loaded && now_loaded) {
+            state.emit_semantic_status(
+                &app,
+                if now_loaded { "ready" } else { "idle" },
+                loaded_model,
+            );
+            if now_loaded {
+                if let Some(gpu) = state.sample_gpu_vram() {
+                    let _ = app.emit("gpu://vram-updated", gpu);
+                }
+            }
+        }
 
         match encoded {
             Ok(Some(q_vec)) => {
@@ -138,6 +218,7 @@ pub fn delete_smart_view(
 
 #[tauri::command]
 pub async fn find_similar_images(
+    app: AppHandle,
     state: State<'_, Arc<SharedState>>,
     image_id: i64,
     folder_id: Option<i64>,
@@ -159,23 +240,66 @@ pub async fn find_similar_images(
         };
 
         if let Some(fpath) = file_path_opt {
+            let target_model = state.active_semantic_model();
+            let models_root = state.current_models_dir();
+            let emitted_loading = target_model.is_installed(&models_root);
+            if emitted_loading {
+                state.emit_semantic_status(&app, "loading", target_model);
+            }
+
             let state_clone = Arc::clone(&state);
-            let computed = tokio::task::spawn_blocking(
-                move || -> Result<Option<(String, Vec<f32>)>, String> {
-                    let img =
-                        crate::indexer::media::decode_image_forgiving(std::path::Path::new(&fpath))
-                            .map_err(|e| format!("Failed to decode image: {e}"))?;
+            let (loaded_model, now_loaded, computed_res) = tokio::task::spawn_blocking(
+                move || -> (
+                    crate::ai::model_manager::ModelId,
+                    bool,
+                    Result<Option<(String, Vec<f32>)>, String>,
+                ) {
+                    let img = match crate::indexer::media::decode_image_forgiving(
+                        std::path::Path::new(&fpath),
+                    ) {
+                        Ok(i) => i,
+                        Err(e) => {
+                            let ai = state_clone.ai.lock();
+                            let (sem, loaded) = state_clone.sync_semantic_cache_from_ai(&ai);
+                            return (sem, loaded, Err(format!("Failed to decode image: {e}")));
+                        }
+                    };
                     let mut ai = state_clone.ai.lock();
                     let active_mid = ai.semantic_model().as_str().to_string();
-                    let Some(siglip) = ai.ensure_siglip2().map_err(|e| e.to_string())? else {
-                        return Ok(None);
+                    let res = match ai.ensure_siglip2() {
+                        Ok(Some(siglip)) => siglip
+                            .encode_image(&img)
+                            .map(|emb| Some((active_mid, emb)))
+                            .map_err(|e| e.to_string()),
+                        Ok(None) => Ok(None),
+                        Err(e) => Err(e.to_string()),
                     };
-                    let emb = siglip.encode_image(&img).map_err(|e| e.to_string())?;
-                    Ok(Some((active_mid, emb)))
+                    let (sem, loaded) = state_clone.sync_semantic_cache_from_ai(&ai);
+                    (sem, loaded, res)
                 },
             )
             .await
-            .map_err(|e| e.to_string())??;
+            .map_err(|e| {
+                if emitted_loading {
+                    state.emit_semantic_status(&app, "idle", target_model);
+                }
+                e.to_string()
+            })?;
+
+            if emitted_loading {
+                state.emit_semantic_status(
+                    &app,
+                    if now_loaded { "ready" } else { "idle" },
+                    loaded_model,
+                );
+                if now_loaded {
+                    if let Some(gpu) = state.sample_gpu_vram() {
+                        let _ = app.emit("gpu://vram-updated", gpu);
+                    }
+                }
+            }
+
+            let computed = computed_res?;
 
             if let Some((run_mid, emb)) = computed {
                 let blob = encode_f32_blob(&emb);

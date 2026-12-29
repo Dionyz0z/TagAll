@@ -29,13 +29,14 @@ pub struct ZeroShotPrediction {
 pub struct Siglip2Engine {
     model_id: ModelId,
     image_size: u32,
-    vision_session: Session,
+    vision_session: Option<Session>,
     text_session: Session,
     tokenizer: Tokenizer,
     pad_token_id: i64,
     eos_token_id: Option<i64>,
     text_expects_mask: bool,
     concept_bank: Vec<CompiledConcept>,
+    concepts_loaded: bool,
 }
 
 pub fn preprocess_siglip2_image(img: &DynamicImage, image_size: u32) -> Array4<f32> {
@@ -172,19 +173,14 @@ fn extract_pooled_l2_embedding(outputs: &ort::session::SessionOutputs<'_>) -> Re
 }
 
 impl Siglip2Engine {
-    pub fn load(
+    /// Fast text-only loader for `Meaning` search & background preloading:
+    /// loads ONLY `tokenizer.json` and `text_model[_fp16].onnx`, skipping the heavy
+    /// `vision_model` session and zero-shot concept bank until image analysis is actually needed.
+    pub fn load_text_only(
         model_id: ModelId,
         model_dir: &Path,
-        concept_cache_dir: &Path,
-        custom_concepts_text: &str,
         prefer_gpu: bool,
     ) -> Result<(Self, String)> {
-        let vision_path = if model_dir.join("vision_model_fp16.onnx").is_file() {
-            model_dir.join("vision_model_fp16.onnx")
-        } else {
-            model_dir.join("vision_model.onnx")
-        };
-
         let text_path = if model_dir.join("text_model_fp16.onnx").is_file() {
             model_dir.join("text_model_fp16.onnx")
         } else {
@@ -206,25 +202,68 @@ impl Siglip2Engine {
             .or_else(|| tokenizer.token_to_id("</s>"))
             .map(|v| v as i64);
 
-        let (vision_session, provider) = build_ort_session(&vision_path, prefer_gpu)?;
-        let (text_session, _) = build_ort_session(&text_path, prefer_gpu)?;
+        let (text_session, provider) = build_ort_session(&text_path, prefer_gpu)?;
         let text_expects_mask = text_session.inputs().len() >= 2;
         let image_size = model_id
             .siglip_image_size()
             .unwrap_or(SIGLIP2_DEFAULT_IMAGE_SIZE);
 
-        let mut engine = Self {
+        let engine = Self {
             model_id,
             image_size,
-            vision_session,
+            vision_session: None,
             text_session,
             tokenizer,
             pad_token_id,
             eos_token_id,
             text_expects_mask,
             concept_bank: Vec::new(),
+            concepts_loaded: false,
         };
 
+        Ok((engine, provider))
+    }
+
+    pub fn ensure_vision(&mut self, model_dir: &Path, prefer_gpu: bool) -> Result<Option<String>> {
+        if self.vision_session.is_some() {
+            return Ok(None);
+        }
+        let vision_path = if model_dir.join("vision_model_fp16.onnx").is_file() {
+            model_dir.join("vision_model_fp16.onnx")
+        } else {
+            model_dir.join("vision_model.onnx")
+        };
+        let (vision_session, provider) = build_ort_session(&vision_path, prefer_gpu)?;
+        self.vision_session = Some(vision_session);
+        Ok(Some(provider))
+    }
+
+    pub fn ensure_concepts(
+        &mut self,
+        concept_cache_dir: &Path,
+        custom_concepts_text: &str,
+    ) -> Result<()> {
+        if !self.concepts_loaded {
+            self.rebuild_concepts(concept_cache_dir, custom_concepts_text)?;
+        }
+        Ok(())
+    }
+
+    pub fn has_vision(&self) -> bool {
+        self.vision_session.is_some()
+    }
+
+    pub fn load(
+        model_id: ModelId,
+        model_dir: &Path,
+        concept_cache_dir: &Path,
+        custom_concepts_text: &str,
+        prefer_gpu: bool,
+    ) -> Result<(Self, String)> {
+        let (mut engine, mut provider) = Self::load_text_only(model_id, model_dir, prefer_gpu)?;
+        if let Some(vis_prov) = engine.ensure_vision(model_dir, prefer_gpu)? {
+            provider = vis_prov;
+        }
         engine.rebuild_concepts(concept_cache_dir, custom_concepts_text)?;
         Ok((engine, provider))
     }
@@ -245,6 +284,7 @@ impl Siglip2Engine {
 
         if let Some(cached) = try_load_cached_concepts(concept_cache_dir, mid, &specs) {
             self.concept_bank = cached;
+            self.concepts_loaded = true;
             return Ok(self.concept_bank.len());
         }
 
@@ -262,6 +302,7 @@ impl Siglip2Engine {
 
         let _ = save_cached_concepts(concept_cache_dir, mid, &specs, &compiled);
         self.concept_bank = compiled;
+        self.concepts_loaded = true;
         Ok(self.concept_bank.len())
     }
 
@@ -286,9 +327,13 @@ impl Siglip2Engine {
     }
 
     pub fn encode_image(&mut self, img: &DynamicImage) -> Result<Vec<f32>> {
+        let vision = self
+            .vision_session
+            .as_mut()
+            .ok_or_else(|| anyhow!("SigLIP 2 vision encoder is not loaded"))?;
         let pixels = preprocess_siglip2_image(img, self.image_size);
         let pix_tensor = Tensor::from_array(pixels)?;
-        let outputs = self.vision_session.run(ort::inputs![pix_tensor])?;
+        let outputs = vision.run(ort::inputs![pix_tensor])?;
         extract_pooled_l2_embedding(&outputs)
     }
 

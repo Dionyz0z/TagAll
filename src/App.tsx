@@ -20,6 +20,7 @@ import type {
   ModelsOverviewDto,
   QueueStats,
   RenameOptions,
+  SemanticStatusEvent,
   SmartView,
   TagCount,
   TagRules,
@@ -49,6 +50,9 @@ export const App: React.FC = () => {
 
   const [query, setQuery] = useState("");
   const [semantic, setSemantic] = useState(false);
+  const [semanticStatus, setSemanticStatus] =
+    useState<SemanticStatusEvent | null>(null);
+  const [isSearching, setIsSearching] = useState(false);
   const [similarAnchor, setSimilarAnchor] = useState<{
     id: number;
     name: string;
@@ -394,50 +398,72 @@ export const App: React.FC = () => {
 
   const runSearch = useCallback(async () => {
     const seq = ++searchSeqRef.current;
-    const res = similarAnchor
-      ? await api.findSimilarImages(similarAnchor.id, activeFolderId, hideNsfw)
-      : await api.queryImages({
-          query,
-          semantic,
-          folderId: activeFolderId,
-          rating: ratingFilter,
-          hideNsfw,
-          hasOcr: hasOcrFilter,
-          tagStatus: tagStatusFilter,
-          requiredTags,
-          limit: 10000,
-        });
-    if (seq !== searchSeqRef.current) return;
-    setImages(res.images);
-    setMissingEmbeddings(res.missingEmbeddings);
-    const visibleIdSet = new Set(res.images.map((img) => img.id));
-    setSelectedIds((prev) => {
-      if (prev.size === 0) return prev;
-      let changed = false;
-      const next = new Set<number>();
-      for (const id of prev) {
-        if (visibleIdSet.has(id)) {
-          next.add(id);
-        } else {
-          changed = true;
+    const isSemanticQuery =
+      similarAnchor !== null || (semantic && query.trim().length > 0);
+    let spinnerTimer: number | null = null;
+    if (isSemanticQuery) {
+      setIsSearching(true);
+    } else {
+      spinnerTimer = window.setTimeout(() => {
+        if (seq === searchSeqRef.current) {
+          setIsSearching(true);
         }
-      }
-      return changed ? next : prev;
-    });
-    if (res.semanticActive) {
-      api
-        .getModelsOverview()
-        .then(setModelsOverview)
-        .catch(() => {});
+      }, 120);
     }
 
-    if (res.semanticError) {
-      if (lastSemanticErrorRef.current !== res.semanticError) {
-        lastSemanticErrorRef.current = res.semanticError;
-        showToast(res.semanticError);
+    try {
+      const res = similarAnchor
+        ? await api.findSimilarImages(similarAnchor.id, activeFolderId, hideNsfw)
+        : await api.queryImages({
+            query,
+            semantic,
+            folderId: activeFolderId,
+            rating: ratingFilter,
+            hideNsfw,
+            hasOcr: hasOcrFilter,
+            tagStatus: tagStatusFilter,
+            requiredTags,
+            limit: 10000,
+          });
+      if (seq !== searchSeqRef.current) return;
+      setImages(res.images);
+      setMissingEmbeddings(res.missingEmbeddings);
+      const visibleIdSet = new Set(res.images.map((img) => img.id));
+      setSelectedIds((prev) => {
+        if (prev.size === 0) return prev;
+        let changed = false;
+        const next = new Set<number>();
+        for (const id of prev) {
+          if (visibleIdSet.has(id)) {
+            next.add(id);
+          } else {
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      if (res.semanticActive) {
+        api
+          .getModelsOverview()
+          .then(setModelsOverview)
+          .catch(() => {});
       }
-    } else {
-      lastSemanticErrorRef.current = null;
+
+      if (res.semanticError) {
+        if (lastSemanticErrorRef.current !== res.semanticError) {
+          lastSemanticErrorRef.current = res.semanticError;
+          showToast(res.semanticError);
+        }
+      } else {
+        lastSemanticErrorRef.current = null;
+      }
+    } finally {
+      if (spinnerTimer !== null) {
+        window.clearTimeout(spinnerTimer);
+      }
+      if (seq === searchSeqRef.current) {
+        setIsSearching(false);
+      }
     }
   }, [
     similarAnchor,
@@ -456,6 +482,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     refreshSidebarMeta();
   }, [refreshSidebarMeta]);
+
+  // Warm up ONLY the SigLIP 2 text encoder in the background as soon as the user switches to Meaning
+  // so the model loads into GPU VRAM while they are still typing their search phrase
+  useEffect(() => {
+    if (!semantic) return;
+    api.preloadSemanticModel().catch(() => {});
+  }, [semantic, modelsOverview?.activeSemanticModel]);
 
   // Debounced search execution
   useEffect(() => {
@@ -500,9 +533,14 @@ export const App: React.FC = () => {
 
     register<WorkerProgressPayload>("tagging://progress", (payload) => {
       setQueueStats(payload.stats);
+      const isIdleUnloaded = payload.activeProvider.includes("Ready");
+      if (isIdleUnloaded) {
+        setSemanticStatus((prev) =>
+          prev ? { ...prev, status: "idle" } : null
+        );
+      }
       setModelsOverview((prev) => {
         if (!prev) return prev;
-        const isIdleUnloaded = payload.activeProvider.includes("Ready");
         return {
           ...prev,
           activeProvider: payload.activeProvider,
@@ -512,6 +550,9 @@ export const App: React.FC = () => {
             : prev.models,
         };
       });
+    });
+    register<SemanticStatusEvent>("ai://semantic-status", (payload) => {
+      setSemanticStatus(payload);
     });
     register<GpuVramInfoDto>("gpu://vram-updated", (payload) => {
       setModelsOverview((prev) =>
@@ -700,6 +741,21 @@ export const App: React.FC = () => {
           m.id === modelsOverview.activeSemanticModel)
     );
   }, [modelsOverview]);
+
+  const activeSemanticModelName = useMemo(() => {
+    if (
+      semanticStatus?.modelName &&
+      (!modelsOverview ||
+        semanticStatus.modelId === modelsOverview.activeSemanticModel)
+    ) {
+      return semanticStatus.modelName;
+    }
+    if (!modelsOverview) return "SigLIP 2";
+    const found = modelsOverview.models.find(
+      (m) => m.id === modelsOverview.activeSemanticModel
+    );
+    return found?.name || "SigLIP 2";
+  }, [modelsOverview, semanticStatus]);
 
   const locationTitle = useMemo(() => {
     if (activeFolderId !== null) {
@@ -1078,6 +1134,9 @@ export const App: React.FC = () => {
               if (similarAnchor) setSimilarAnchor(null);
               setSemantic(val);
             }}
+            semanticModelStatus={semanticStatus?.status ?? "idle"}
+            semanticModelName={activeSemanticModelName}
+            isSearching={isSearching}
             requiredTags={requiredTags}
             onRemoveRequiredTag={(tag) => {
               if (viewMode === "canvas") setViewMode("grid");
