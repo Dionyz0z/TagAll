@@ -1,6 +1,6 @@
 [package]
 name = "tag-all"
-version = "0.3.3"
+version = "0.4.0"
 description = "TagAll - Local AI Image Tagger, Semantic Search, OCR & Smart Renamer"
 authors = ["TagAll"]
 license = "GPL-3.0-only"
