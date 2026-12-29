@@ -116,6 +116,29 @@ pub fn run() {
                 // (e.g. legacy pre-v0.1.3 rows where SigLIP2 overwrote status='uncertain_idea' onto a 98% CAFormer tag)
                 let thresholds = crate::db::load_tag_thresholds(&conn);
                 let _ = crate::db::reclassify_auto_tags(&conn, &thresholds);
+
+                // One-time FTS5 resync so existing databases gain appended digit-split tokens (`1girl` -> `1girl girl`)
+                // while preserving short identifiers (`2b`, `a2`, `3d`) intact
+                let fts_digit_split_done = get_setting(&conn, "fts_digit_split_v1")
+                    .ok()
+                    .flatten()
+                    .is_some();
+                if !fts_digit_split_done {
+                    let all_ids: Vec<i64> = conn
+                        .prepare("SELECT id FROM images")
+                        .and_then(|mut s| {
+                            let v: Vec<i64> = s.query_map([], |r| r.get(0))?.flatten().collect();
+                            Ok(v)
+                        })
+                        .unwrap_or_default();
+                    if let Ok(tx) = conn.transaction() {
+                        for img_id in all_ids {
+                            let _ = crate::db::sync_image_fts(&tx, img_id);
+                        }
+                        let _ = set_setting(&tx, "fts_digit_split_v1", "1");
+                        let _ = tx.commit();
+                    }
+                }
             }
 
             // Background listener for live file-system watcher events (batched & deduplicated over 350ms)

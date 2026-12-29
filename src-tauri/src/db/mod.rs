@@ -762,6 +762,54 @@ pub fn ensure_tag(conn: &Connection, name: &str, category: &str) -> Result<i64> 
     Ok(id)
 }
 
+/// Expands a tag or filename for FTS5 indexing while ALWAYS keeping the original token intact.
+/// Appends underscore-separated words and, for mixed digit+letter tokens like `1girl`, `2boys`,
+/// or `4chan`, appends alphabetic runs of >= 3 chars (`1girl` -> `1girl girl`) without shattering
+/// short identifiers like `2b`, `a2`, `3d`, or `mp5` into 1-2 character noise tokens.
+pub fn expand_fts_tokens(raw: &str) -> String {
+    let space_sep = raw.replace('_', " ");
+    let mut extras: Vec<String> = Vec::new();
+
+    for word in space_sep.split(|c: char| !c.is_alphanumeric()) {
+        if word.is_empty() {
+            continue;
+        }
+        let has_digit = word.chars().any(|c| c.is_ascii_digit());
+        let has_alpha = word.chars().any(|c| c.is_alphabetic());
+        if !(has_digit && has_alpha) {
+            continue;
+        }
+
+        let mut alpha_run = String::new();
+        for ch in word.chars() {
+            if ch.is_alphabetic() {
+                alpha_run.push(ch);
+            } else {
+                if alpha_run.chars().count() >= 3 && alpha_run != word {
+                    extras.push(std::mem::take(&mut alpha_run));
+                } else {
+                    alpha_run.clear();
+                }
+            }
+        }
+        if alpha_run.chars().count() >= 3 && alpha_run != word {
+            extras.push(alpha_run);
+        }
+    }
+
+    if extras.is_empty() {
+        if space_sep == raw {
+            raw.to_string()
+        } else {
+            format!("{raw} {space_sep}")
+        }
+    } else if space_sep == raw {
+        format!("{raw} {}", extras.join(" "))
+    } else {
+        format!("{raw} {space_sep} {}", extras.join(" "))
+    }
+}
+
 pub fn sync_image_fts(conn: &Connection, image_id: i64) -> Result<()> {
     conn.execute("DELETE FROM images_fts WHERE rowid = ?1", params![image_id])?;
 
@@ -791,8 +839,8 @@ pub fn sync_image_fts(conn: &Connection, image_id: i64) -> Result<()> {
         })?;
         for item in rows {
             let (tname, status) = item?;
-            // Index both snake_case and space-separated tokens so FTS5 finds partial words too
-            let expanded = format!("{} {}", tname, tname.replace('_', " "));
+            // Keep original token + space-separated words + >=3-char digit-split words (e.g. `1girl` -> `1girl girl`, `2b` -> `2b`)
+            let expanded = expand_fts_tokens(&tname);
             if status == "confirmed" {
                 confirmed.push(expanded);
             } else {
@@ -801,7 +849,7 @@ pub fn sync_image_fts(conn: &Connection, image_id: i64) -> Result<()> {
         }
     }
 
-    let file_tokens = format!("{} {}", file_name, file_name.replace('_', " "));
+    let file_tokens = expand_fts_tokens(&file_name);
     conn.execute(
         "INSERT INTO images_fts (rowid, file_name, notes, ocr_full_text, confirmed_tags, searchable_tags)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1028,14 +1076,21 @@ pub fn prune_orphan_tags(conn: &Connection) -> Result<usize> {
     Ok(deleted)
 }
 
+fn escape_like_literal(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
 pub fn list_top_tags(conn: &Connection, prefix: Option<&str>, limit: usize) -> Result<Vec<TagCount>> {
     let mut out = Vec::new();
     if let Some(p) = prefix.filter(|s| !s.trim().is_empty()) {
-        let escaped = normalize_tag_name(p)
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        let pattern = format!("{escaped}%");
+        let clean = normalize_tag_name(p);
+        let escaped = escape_like_literal(&clean);
+        let substr_pattern = format!("%{escaped}%");
+        let prefix_pattern = format!("{escaped}%");
+        let word_boundary_pattern = format!("%\\_{escaped}%");
+        let digit_prefix_glob = format!("[0-9]*{clean}*");
         let mut stmt = conn.prepare(
             "SELECT t.name, t.category, COUNT(it.image_id) as cnt
              FROM tags t
@@ -1044,16 +1099,34 @@ pub fn list_top_tags(conn: &Connection, prefix: Option<&str>, limit: usize) -> R
              WHERE t.name LIKE ?1 ESCAPE '\\'
              GROUP BY t.id
              HAVING cnt > 0
-             ORDER BY cnt DESC, t.name ASC
-             LIMIT ?2",
+             ORDER BY
+                 CASE
+                     WHEN t.name = ?2 THEN 0
+                     WHEN t.name LIKE ?3 ESCAPE '\\' OR t.name GLOB ?5 THEN 1
+                     WHEN t.name LIKE ?4 ESCAPE '\\' THEN 2
+                     ELSE 3
+                 END ASC,
+                 cnt DESC,
+                 t.name ASC
+             LIMIT ?6",
         )?;
-        let rows = stmt.query_map(params![pattern, limit as i64], |r| {
-            Ok(TagCount {
-                name: r.get(0)?,
-                category: r.get(1)?,
-                count: r.get(2)?,
-            })
-        })?;
+        let rows = stmt.query_map(
+            params![
+                substr_pattern,
+                clean,
+                prefix_pattern,
+                word_boundary_pattern,
+                digit_prefix_glob,
+                limit as i64
+            ],
+            |r| {
+                Ok(TagCount {
+                    name: r.get(0)?,
+                    category: r.get(1)?,
+                    count: r.get(2)?,
+                })
+            },
+        )?;
         for r in rows {
             out.push(r?);
         }
@@ -1283,6 +1356,33 @@ pub fn matching_filter_image_ids(
     Ok(rows.flatten().collect())
 }
 
+fn query_fts_phrase_ids(conn: &Connection, match_expr: &str) -> HashSet<i64> {
+    let Ok(mut stmt) = conn.prepare("SELECT rowid FROM images_fts WHERE images_fts MATCH ?1")
+    else {
+        return HashSet::new();
+    };
+    let Ok(rows) = stmt.query_map(params![match_expr], |r| r.get::<_, i64>(0)) else {
+        return HashSet::new();
+    };
+    rows.flatten().collect()
+}
+
+fn query_compound_substring_ids(conn: &Connection, term_lower: &str) -> Result<HashSet<i64>> {
+    let pattern = format!("%{}%", escape_like_literal(term_lower));
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT it.image_id
+         FROM tags t
+         JOIN image_tags it ON it.tag_id = t.id
+         WHERE it.status IN ('confirmed', 'searchable_suggestion')
+           AND t.name LIKE ?1 ESCAPE '\\'
+         UNION
+         SELECT id FROM images
+         WHERE LOWER(file_name) LIKE ?1 ESCAPE '\\'",
+    )?;
+    let rows = stmt.query_map(params![pattern], |r| r.get::<_, i64>(0))?;
+    Ok(rows.flatten().collect())
+}
+
 pub fn search_images(
     conn: &Connection,
     params_in: &SearchParams,
@@ -1302,8 +1402,9 @@ pub fn search_images(
         return Ok(Vec::new());
     }
 
-    // 1. Fetch FTS5 ranked matches (unbounded before structural filters so folder/NSFW filters never miss hits)
+    // 1. Fetch FTS5 BM25 ranked matches + compound tag/filename substring fallback (for >=4-char roots like `girl` -> `1girl`, `catgirl`)
     let mut fts_ranks: HashMap<i64, usize> = HashMap::new();
+    let mut compound_fallback_ids: HashSet<i64> = HashSet::new();
     let has_lexical_query = !parsed.text_phrases.is_empty() || !parsed.ocr_phrases.is_empty();
 
     if has_lexical_query {
@@ -1321,6 +1422,47 @@ pub fn search_images(
         if let Ok(rows) = stmt.query_map(params![match_expr], |r| r.get::<_, i64>(0)) {
             for (rank, r) in rows.flatten().enumerate() {
                 fts_ranks.insert(r, rank);
+            }
+        }
+
+        let has_compound_candidate = parsed
+            .text_phrases
+            .iter()
+            .any(|p| !p.contains(' ') && p.chars().count() >= 4);
+
+        if has_compound_candidate {
+            let mut combined_opt: Option<HashSet<i64>> = None;
+
+            for ocr_p in &parsed.ocr_phrases {
+                let expr = format!("ocr_full_text : \"{ocr_p}\"*");
+                let hits = query_fts_phrase_ids(conn, &expr);
+                combined_opt = Some(match combined_opt {
+                    None => hits,
+                    Some(prev) => prev.intersection(&hits).copied().collect(),
+                });
+            }
+
+            for txt_p in &parsed.text_phrases {
+                let expr = format!("\"{txt_p}\"*");
+                let mut hits = query_fts_phrase_ids(conn, &expr);
+                if !txt_p.contains(' ') && txt_p.chars().count() >= 4 {
+                    if let Ok(sub_hits) = query_compound_substring_ids(conn, &txt_p.to_lowercase())
+                    {
+                        hits.extend(sub_hits);
+                    }
+                }
+                combined_opt = Some(match combined_opt {
+                    None => hits,
+                    Some(prev) => prev.intersection(&hits).copied().collect(),
+                });
+            }
+
+            if let Some(all_compound_hits) = combined_opt {
+                for id in all_compound_hits {
+                    if !fts_ranks.contains_key(&id) {
+                        compound_fallback_ids.insert(id);
+                    }
+                }
             }
         }
     }
@@ -1376,25 +1518,30 @@ pub fn search_images(
         let mut item = row?;
         if use_semantic {
             let fts_hit = fts_ranks.get(&item.id).copied();
+            let sub_hit = compound_fallback_ids.contains(&item.id);
             let sem_hit = sem_map.get(&item.id).copied();
 
-            if fts_hit.is_none() && sem_hit.is_none() {
+            if fts_hit.is_none() && !sub_hit && sem_hit.is_none() {
                 continue;
             }
 
-            let score = match (sem_hit, fts_hit) {
-                (Some((_, sim)), Some(_)) => sim + 0.04,
-                (Some((_, sim)), None) => sim,
-                (None, Some(r)) => 0.02 / (1.0 + (r as f32) * 0.05),
-                (None, None) => continue,
+            let score = match (sem_hit, fts_hit, sub_hit) {
+                (Some((_, sim)), Some(_), _) => sim + 0.04,
+                (Some((_, sim)), None, true) => sim + 0.025,
+                (Some((_, sim)), None, false) => sim,
+                (None, Some(r), _) => 0.02 / (1.0 + (r as f32) * 0.05),
+                (None, None, true) => 0.008,
+                (None, None, false) => continue,
             };
             item.score = Some(score);
         } else if has_lexical_query {
-            // Pure lexical/FTS search: must match FTS
-            let Some(rank) = fts_ranks.get(&item.id).copied() else {
+            if let Some(rank) = fts_ranks.get(&item.id).copied() {
+                item.score = Some(1.0 / (60.0 + rank as f32));
+            } else if compound_fallback_ids.contains(&item.id) {
+                item.score = Some(1.0 / 1200.0);
+            } else {
                 continue;
-            };
-            item.score = Some(1.0 / (60.0 + rank as f32));
+            }
         }
 
         candidates.push(item);
@@ -2011,6 +2158,172 @@ mod tests {
             None,
         )?;
         assert_eq!(empty_hits.len(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn test_digit_prefixed_and_compound_tags_keep_2b_intact_and_find_1girl_catgirl() -> Result<()> {
+        assert_eq!(expand_fts_tokens("1girl"), "1girl girl");
+        assert_eq!(expand_fts_tokens("2girls"), "2girls girls");
+        assert_eq!(expand_fts_tokens("1boy"), "1boy boy");
+        assert_eq!(expand_fts_tokens("2b"), "2b");
+        assert_eq!(expand_fts_tokens("a2"), "a2");
+        assert_eq!(expand_fts_tokens("3d"), "3d");
+        assert_eq!(
+            expand_fts_tokens("4chan_screenshot"),
+            "4chan_screenshot 4chan screenshot chan"
+        );
+
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (id, path) VALUES (1, 'C:\\Test')", [])?;
+
+        for (id, fname) in [
+            (1, "img1.png"),
+            (2, "img2.png"),
+            (3, "img3.png"),
+            (4, "nier_art.png"),
+            (5, "yorha_unit.png"),
+        ] {
+            conn.execute(
+                "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+                 VALUES (?1, 1, ?2, ?3, ?3, ?4)",
+                params![id, format!("C:\\Test\\{fname}"), fname, format!("h{id}")],
+            )?;
+        }
+
+        let t_1girl = ensure_tag(&conn, "1girl", "general")?;
+        let t_catgirl = ensure_tag(&conn, "catgirl", "general")?;
+        let t_1boy = ensure_tag(&conn, "1boy", "general")?;
+        let t_2b = ensure_tag(&conn, "2b", "character")?;
+        let t_a2 = ensure_tag(&conn, "a2", "character")?;
+        let t_3d = ensure_tag(&conn, "3d", "general")?;
+        let t_smile = ensure_tag(&conn, "smile", "general")?;
+
+        for (img_id, tid) in [
+            (1, t_1girl),
+            (1, t_smile),
+            (2, t_catgirl),
+            (2, t_smile),
+            (3, t_1boy),
+            (3, t_smile),
+            (4, t_2b),
+            (5, t_a2),
+            (5, t_3d),
+        ] {
+            conn.execute(
+                "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+                 VALUES (?1, ?2, 'searchable_suggestion', 'caformer', 0.92)",
+                params![img_id, tid],
+            )?;
+        }
+        for id in 1..=5 {
+            sync_image_fts(&conn, id)?;
+        }
+
+        // Searching "girl" must find BOTH `1girl` (img 1) and `catgirl` (img 2)
+        let girl_hits = search_images(
+            &conn,
+            &SearchParams {
+                query: "girl".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(girl_hits.len(), 2);
+
+        // Multi-term "girl smile" must find img 1 (`1girl` + `smile`) and img 2 (`catgirl` + `smile`), NOT img 3 (`1boy` + `smile`)
+        let girl_smile_hits = search_images(
+            &conn,
+            &SearchParams {
+                query: "girl smile".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(girl_smile_hits.len(), 2);
+
+        // Searching "boy" must find `1boy` (img 3)
+        let boy_hits = search_images(
+            &conn,
+            &SearchParams {
+                query: "boy".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(boy_hits.len(), 1);
+        assert_eq!(boy_hits[0].id, 3);
+
+        // Searching "2b", "a2", and "3d" must find their exact images, while single-char queries
+        // ("b", "2", "d") must NEVER match split trailing fragments of `2b` (`b`), `a2` (`2`), or `3d` (`d`).
+        let hits_2b = search_images(
+            &conn,
+            &SearchParams {
+                query: "2b".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(hits_2b.len(), 1);
+        assert_eq!(hits_2b[0].id, 4);
+
+        let hits_a2 = search_images(
+            &conn,
+            &SearchParams {
+                query: "a2".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert_eq!(hits_a2.len(), 1);
+        assert_eq!(hits_a2[0].id, 5);
+
+        let hits_b = search_images(
+            &conn,
+            &SearchParams {
+                query: "b".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert!(
+            hits_b.iter().all(|h| h.id != 4),
+            "query 'b' must not match '2b'"
+        );
+
+        let hits_2 = search_images(
+            &conn,
+            &SearchParams {
+                query: "2".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert!(
+            hits_2.iter().all(|h| h.id != 5),
+            "query '2' must not match 'a2'"
+        );
+
+        let hits_d = search_images(
+            &conn,
+            &SearchParams {
+                query: "d".into(),
+                ..Default::default()
+            },
+            None,
+        )?;
+        assert!(
+            hits_d.iter().all(|h| h.id != 5),
+            "query 'd' must not match '3d'"
+        );
+
+        // Autocomplete for "girl" must suggest `1girl` and `catgirl`
+        let auto = list_top_tags(&conn, Some("girl"), 10)?;
+        let auto_names: Vec<&str> = auto.iter().map(|t| t.name.as_str()).collect();
+        assert!(auto_names.contains(&"1girl"));
+        assert!(auto_names.contains(&"catgirl"));
+
         Ok(())
     }
 }
