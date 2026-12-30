@@ -49,6 +49,11 @@ pub fn requeue_images_for_tagging(
     {
         let conn = state.db.lock();
         for id in image_ids {
+            // Reset previously dismissed AI suggestions when the user explicitly requests a Re-tag on an image
+            let _ = conn.execute(
+                "DELETE FROM image_tags WHERE image_id = ?1 AND status = 'dismissed'",
+                params![id],
+            );
             count += conn
                 .execute(
                     "UPDATE images SET tag_status = 'pending', tag_error = '' WHERE id = ?1",

@@ -1238,73 +1238,48 @@ export const App: React.FC = () => {
             </div>
           )}
 
-          {viewMode === "canvas" && activeDetail ? (
-            <ImageCanvas
-              detail={activeDetail}
-              onBackToGrid={() => setViewMode("grid")}
-              hasPrev={activeIndex > 0}
-              hasNext={activeIndex >= 0 && activeIndex < images.length - 1}
-              onPrev={() => {
-                if (activeIndex > 0)
-                  setActiveImageId(images[activeIndex - 1].id);
-              }}
-              onNext={() => {
-                if (activeIndex >= 0 && activeIndex < images.length - 1) {
-                  setActiveImageId(images[activeIndex + 1].id);
-                }
-              }}
-              onContextMenuImage={(x, y) =>
-                handleOpenContextMenu(
-                  x,
-                  y,
-                  activeDetail.id,
-                  activeDetail.filePath,
-                  activeDetail.fileName
-                )
+          <div className="relative flex-1 flex flex-col min-h-0 overflow-hidden">
+            <ImageGrid
+              images={images}
+              hasFolders={folders.length > 0}
+              hasActiveSearch={hasActiveSearch}
+              activeImageId={activeImageId}
+              selectedIds={selectedIds}
+              thumbSize={thumbSize}
+              blurNsfw={blurNsfw}
+              mediaVersion={mediaVersion}
+              isScanning={Boolean(scanProgress)}
+              isCanvasOpen={Boolean(viewMode === "canvas" && activeDetail)}
+              onSelectImage={handleSelectImage}
+              onOpenCanvas={handleOpenCanvas}
+              onContextMenuImage={(x, y, img) =>
+                handleOpenContextMenu(x, y, img.id, img.filePath, img.fileName)
               }
-              onToast={showToast}
-            />
-          ) : (
-            <>
-              <ImageGrid
-                images={images}
-                hasFolders={folders.length > 0}
-                hasActiveSearch={hasActiveSearch}
-                activeImageId={activeImageId}
-                selectedIds={selectedIds}
-                thumbSize={thumbSize}
-                blurNsfw={blurNsfw}
-                mediaVersion={mediaVersion}
-                isScanning={Boolean(scanProgress)}
-                onSelectImage={handleSelectImage}
-                onOpenCanvas={handleOpenCanvas}
-                onContextMenuImage={(x, y, img) =>
-                  handleOpenContextMenu(x, y, img.id, img.filePath, img.fileName)
+              onDeselectAll={clearSelection}
+              onAddFolder={handleAddFolder}
+              onClearSearch={() => {
+                const hadNonFolderFilter =
+                  similarAnchor !== null ||
+                  query.trim().length > 0 ||
+                  requiredTags.length > 0 ||
+                  activeSmartViewId !== null ||
+                  ratingFilter !== null ||
+                  hasOcrFilter !== null ||
+                  tagStatusFilter !== null;
+                setSimilarAnchor(null);
+                setActiveSmartViewId(null);
+                setQuery("");
+                setRequiredTags([]);
+                setRatingFilter(null);
+                setHasOcrFilter(null);
+                setTagStatusFilter(null);
+                if (!hadNonFolderFilter) {
+                  setActiveFolderId(null);
                 }
-                onDeselectAll={clearSelection}
-                onAddFolder={handleAddFolder}
-                onClearSearch={() => {
-                  const hadNonFolderFilter =
-                    similarAnchor !== null ||
-                    query.trim().length > 0 ||
-                    requiredTags.length > 0 ||
-                    activeSmartViewId !== null ||
-                    ratingFilter !== null ||
-                    hasOcrFilter !== null ||
-                    tagStatusFilter !== null;
-                  setSimilarAnchor(null);
-                  setActiveSmartViewId(null);
-                  setQuery("");
-                  setRequiredTags([]);
-                  setRatingFilter(null);
-                  setHasOcrFilter(null);
-                  setTagStatusFilter(null);
-                  if (!hadNonFolderFilter) {
-                    setActiveFolderId(null);
-                  }
-                }}
-              />
+              }}
+            />
 
+            {!(viewMode === "canvas" && activeDetail) && (
               <SelectionBar
                 selectedCount={selectedIds.size}
                 totalBytes={selectedTotalBytes}
@@ -1326,8 +1301,50 @@ export const App: React.FC = () => {
                 }
                 onDeselectAll={clearSelection}
               />
-            </>
-          )}
+            )}
+
+            {viewMode === "canvas" && activeDetail && (
+              <div className="absolute inset-0 z-20 flex flex-col">
+                <ImageCanvas
+                  detail={activeDetail}
+                  onBackToGrid={() => setViewMode("grid")}
+                  hasPrev={activeIndex > 0}
+                  hasNext={activeIndex >= 0 && activeIndex < images.length - 1}
+                  modalOpen={
+                    showSettings || showRenameModal || Boolean(contextMenu)
+                  }
+                  onPrev={() => {
+                    if (activeIndex > 0) {
+                      const prevId = images[activeIndex - 1].id;
+                      setActiveImageId(prevId);
+                      setSelectedIds((prev) =>
+                        prev.size > 1 ? prev : new Set([prevId])
+                      );
+                    }
+                  }}
+                  onNext={() => {
+                    if (activeIndex >= 0 && activeIndex < images.length - 1) {
+                      const nextId = images[activeIndex + 1].id;
+                      setActiveImageId(nextId);
+                      setSelectedIds((prev) =>
+                        prev.size > 1 ? prev : new Set([nextId])
+                      );
+                    }
+                  }}
+                  onContextMenuImage={(x, y) =>
+                    handleOpenContextMenu(
+                      x,
+                      y,
+                      activeDetail.id,
+                      activeDetail.filePath,
+                      activeDetail.fileName
+                    )
+                  }
+                  onToast={showToast}
+                />
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Right Refern-Inspired Inspector Sidebar */}

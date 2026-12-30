@@ -14,6 +14,7 @@ interface ImageGridProps {
   blurNsfw: boolean;
   mediaVersion: number;
   isScanning?: boolean;
+  isCanvasOpen?: boolean;
   onSelectImage: (img: ImageSummary, multiToggle: boolean) => void;
   onOpenCanvas: (img: ImageSummary) => void;
   onContextMenuImage: (clientX: number, clientY: number, img: ImageSummary) => void;
@@ -45,6 +46,7 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   blurNsfw,
   mediaVersion,
   isScanning = false,
+  isCanvasOpen = false,
   onSelectImage,
   onOpenCanvas,
   onContextMenuImage,
@@ -55,6 +57,7 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
   const { t } = useI18n();
   const containerRef = useRef<HTMLDivElement>(null);
   const rafRef = useRef<number | null>(null);
+  const wasCanvasOpenRef = useRef<boolean>(isCanvasOpen);
   const [innerWidth, setInnerWidth] = useState<number>(960);
   const [viewportHeight, setViewportHeight] = useState<number>(800);
   const [scrollTop, setScrollTop] = useState<number>(0);
@@ -141,7 +144,7 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
     return { items, totalHeight: Math.max(0, maxH - GAP) };
   }, [images, innerWidth, thumbSize]);
 
-  // Keep React scrollTop synchronized when container remounts or filter shrinks totalHeight
+  // Keep React scrollTop synchronized when container resizes or filter shrinks totalHeight
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -151,6 +154,32 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
     }
     setScrollTop(el.scrollTop);
   }, [layout.totalHeight, viewportHeight]);
+
+  // When returning from full-screen Canvas view, preserve exact scroll position if the active image
+  // is still visible, or smoothly bring it into view if the user navigated off-screen via ← / →
+  useEffect(() => {
+    const wasOpen = wasCanvasOpenRef.current;
+    wasCanvasOpenRef.current = isCanvasOpen;
+    if (wasOpen && !isCanvasOpen && activeImageId !== null) {
+      const el = containerRef.current;
+      if (!el) return;
+      const card = layout.items.find((c) => c.img.id === activeImageId);
+      if (!card) return;
+      const TOP_PADDING = 14;
+      const cardTop = card.top + TOP_PADDING;
+      const cardBottom = cardTop + card.height;
+      const viewTop = el.scrollTop;
+      const viewBottom = viewTop + el.clientHeight;
+      if (cardBottom > viewBottom || cardTop < viewTop) {
+        const targetTop = Math.max(
+          0,
+          Math.round(cardTop - (el.clientHeight - card.height) / 2)
+        );
+        el.scrollTop = targetTop;
+        setScrollTop(targetTop);
+      }
+    }
+  }, [isCanvasOpen, activeImageId, layout.items]);
 
   const visibleItems = useMemo(() => {
     const minY = scrollTop - OVERSCAN_PX;
@@ -224,7 +253,10 @@ export const ImageGrid: React.FC<ImageGridProps> = ({
           onDeselectAll?.();
         }
       }}
-      className="flex-1 overflow-y-auto p-3.5 pb-20"
+      className={`flex-1 overflow-y-auto p-3.5 pb-20 ${
+        isCanvasOpen ? "invisible pointer-events-none" : ""
+      }`}
+      aria-hidden={isCanvasOpen}
     >
       <div
         onClick={(e) => {

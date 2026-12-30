@@ -122,6 +122,7 @@ export const en: Record<string, string> = {
   "inspector.tagsCopied": "{count} tags copied to clipboard",
   "inspector.tagPlaceholder": "Enter snake_case tag...",
   "inspector.removeTag": "Remove tag",
+  "inspector.unpromoteTag": "Unpromote back to suggestions",
   "inspector.notesPlaceholder": "Add notes...",
   "inspector.suggestions": "Suggestions",
   "inspector.searchableSuggestions": "Searchable suggestions",

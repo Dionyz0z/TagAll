@@ -1,6 +1,7 @@
 use crate::db::{
     apply_tag_rules_to_db, ensure_tag, list_top_tags, load_tag_rules, normalize_tag_name,
-    rename_or_merge_tag, save_tag_rules, sync_image_fts, ImageDetail, TagCount,
+    rename_or_merge_tag, save_tag_rules, sync_image_fts, unpromote_or_remove_image_tag,
+    ImageDetail, TagCount,
 };
 use crate::state::SharedState;
 use rusqlite::params;
@@ -26,7 +27,10 @@ pub fn add_manual_tag(
          VALUES (?1, ?2, 'confirmed', 'manual', 1.0)
          ON CONFLICT(image_id, tag_id) DO UPDATE SET
             status = 'confirmed',
-            confidence = 1.0",
+            confidence = CASE
+                WHEN image_tags.source = 'manual' THEN 1.0
+                ELSE image_tags.confidence
+            END",
         params![image_id, tag_id],
     )
     .map_err(|e| e.to_string())?;
@@ -42,29 +46,7 @@ pub fn remove_image_tag(
     tag_id: i64,
 ) -> Result<Option<ImageDetail>, String> {
     let conn = state.db.lock();
-    let src: Option<String> = conn
-        .query_row(
-            "SELECT source FROM image_tags WHERE image_id = ?1 AND tag_id = ?2",
-            params![image_id, tag_id],
-            |r| r.get(0),
-        )
-        .ok();
-
-    if src.as_deref() == Some("manual") {
-        conn.execute(
-            "DELETE FROM image_tags WHERE image_id = ?1 AND tag_id = ?2",
-            params![image_id, tag_id],
-        )
-        .map_err(|e| e.to_string())?;
-    } else {
-        conn.execute(
-            "UPDATE image_tags SET status = 'dismissed' WHERE image_id = ?1 AND tag_id = ?2",
-            params![image_id, tag_id],
-        )
-        .map_err(|e| e.to_string())?;
-    }
-
-    sync_image_fts(&conn, image_id).map_err(|e| e.to_string())?;
+    unpromote_or_remove_image_tag(&conn, image_id, tag_id).map_err(|e| e.to_string())?;
     state.get_image_detail_resolved(&conn, image_id)
 }
 

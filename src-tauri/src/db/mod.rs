@@ -762,6 +762,47 @@ pub fn ensure_tag(conn: &Connection, name: &str, category: &str) -> Result<i64> 
     Ok(id)
 }
 
+/// Removes a confirmed manual tag, or unpromotes a confirmed AI/OCR tag back into its
+/// natural confidence tier (`searchable_suggestion`, `uncertain_idea`, or `hidden`).
+pub fn unpromote_or_remove_image_tag(
+    conn: &Connection,
+    image_id: i64,
+    tag_id: i64,
+) -> Result<()> {
+    let existing: Option<(String, f64, String)> = conn
+        .query_row(
+            "SELECT it.source, it.confidence, t.category
+             FROM image_tags it
+             JOIN tags t ON t.id = it.tag_id
+             WHERE it.image_id = ?1 AND it.tag_id = ?2",
+            params![image_id, tag_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+
+    if let Some((src, conf, category)) = existing {
+        if src == "manual" {
+            conn.execute(
+                "DELETE FROM image_tags WHERE image_id = ?1 AND tag_id = ?2",
+                params![image_id, tag_id],
+            )?;
+        } else {
+            let restored_status = if src == "ocr" {
+                "searchable_suggestion"
+            } else {
+                let thresholds = load_tag_thresholds(conn);
+                classify_tag_status(&category, conf as f32, &thresholds)
+            };
+            conn.execute(
+                "UPDATE image_tags SET status = ?3 WHERE image_id = ?1 AND tag_id = ?2",
+                params![image_id, tag_id, restored_status],
+            )?;
+        }
+        sync_image_fts(conn, image_id)?;
+    }
+    Ok(())
+}
+
 /// Expands a tag or filename for FTS5 indexing while ALWAYS keeping the original token intact.
 /// Appends underscore-separated words and, for mixed digit+letter tokens like `1girl`, `2boys`,
 /// or `4chan`, appends alphabetic runs of >= 3 chars (`1girl` -> `1girl girl`) without shattering
@@ -2323,6 +2364,72 @@ mod tests {
         let auto_names: Vec<&str> = auto.iter().map(|t| t.name.as_str()).collect();
         assert!(auto_names.contains(&"1girl"));
         assert!(auto_names.contains(&"catgirl"));
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_unpromote_restores_uncertain_and_suggestion_tags_to_original_columns() -> Result<()> {
+        let conn = Connection::open_in_memory()?;
+        schema::init_schema(&conn)?;
+        conn.execute("INSERT INTO folders (id, path) VALUES (1, 'C:\\Test')", [])?;
+        conn.execute(
+            "INSERT INTO images (id, folder_id, file_path, file_name, original_name, sha256)
+             VALUES (1, 1, 'C:\\Test\\art.png', 'art.png', 'art.png', 'hash1')",
+            [],
+        )?;
+
+        let t_uncertain = ensure_tag(&conn, "animal_ears", "general")?;
+        let t_suggest = ensure_tag(&conn, "1girl", "general")?;
+        let t_manual = ensure_tag(&conn, "favorite", "general")?;
+
+        // Insert AI tags in their original tiers + 1 manual tag
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'uncertain_idea', 'pixai_v1', 0.34)",
+            params![t_uncertain],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'searchable_suggestion', 'pixai_v1', 0.82)",
+            params![t_suggest],
+        )?;
+        conn.execute(
+            "INSERT INTO image_tags (image_id, tag_id, status, source, confidence)
+             VALUES (1, ?1, 'confirmed', 'manual', 1.0)",
+            params![t_manual],
+        )?;
+        sync_image_fts(&conn, 1)?;
+
+        // Promote both AI tags to confirmed
+        conn.execute(
+            "UPDATE image_tags SET status = 'confirmed' WHERE image_id = 1 AND tag_id IN (?1, ?2)",
+            params![t_uncertain, t_suggest],
+        )?;
+        sync_image_fts(&conn, 1)?;
+
+        let promoted = get_image_detail(&conn, 1)?.expect("detail");
+        assert_eq!(promoted.confirmed_tags.len(), 3);
+        assert!(promoted.uncertain_ideas.is_empty());
+        assert!(promoted.searchable_suggestions.is_empty());
+
+        // Unpromote both AI tags and remove the manual tag
+        unpromote_or_remove_image_tag(&conn, 1, t_uncertain)?;
+        unpromote_or_remove_image_tag(&conn, 1, t_suggest)?;
+        unpromote_or_remove_image_tag(&conn, 1, t_manual)?;
+
+        let restored = get_image_detail(&conn, 1)?.expect("detail");
+        assert!(
+            restored.confirmed_tags.is_empty(),
+            "manual tag deleted and AI tags unpromoted"
+        );
+        assert_eq!(restored.uncertain_ideas.len(), 1);
+        assert_eq!(restored.uncertain_ideas[0].name, "animal_ears");
+        assert!((restored.uncertain_ideas[0].confidence - 0.34).abs() < 1e-4);
+
+        assert_eq!(restored.searchable_suggestions.len(), 1);
+        assert_eq!(restored.searchable_suggestions[0].name, "1girl");
+        assert!((restored.searchable_suggestions[0].confidence - 0.82).abs() < 1e-4);
 
         Ok(())
     }

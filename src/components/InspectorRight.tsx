@@ -480,10 +480,17 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
           <div className="flex flex-wrap gap-1.5">
             {detail.confirmedTags.map((tg) => {
               const style = getCategoryBadgeClasses(tg.category, "confirmed");
+              const isManual = tg.source === "manual";
               return (
                 <span
                   key={tg.id}
-                  title={`${tg.name} · ${tg.category}`}
+                  title={
+                    isManual
+                      ? `${tg.name} · ${tg.category}`
+                      : `${tg.name} · ${tg.category} · ${(
+                          tg.confidence * 100
+                        ).toFixed(1)}% (${tg.source})`
+                  }
                   className={`group inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[12px] font-mono transition-colors ${style.pill}`}
                 >
                   {style.dot && (
@@ -504,7 +511,11 @@ export const InspectorRight: React.FC<InspectorRightProps> = ({
                       const u = await api.removeImageTag(detail.id, tg.id);
                       onDetailUpdated(u);
                     }}
-                    title={t("inspector.removeTag")}
+                    title={
+                      isManual
+                        ? t("inspector.removeTag")
+                        : t("inspector.unpromoteTag")
+                    }
                     className="opacity-0 group-hover:opacity-100 text-current/70 hover:text-white cursor-pointer transition-opacity"
                   >
                     <X className="w-3 h-3" />

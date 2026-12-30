@@ -22,6 +22,7 @@ interface ImageCanvasProps {
   onNext: () => void;
   hasPrev: boolean;
   hasNext: boolean;
+  modalOpen?: boolean;
   onContextMenuImage: (clientX: number, clientY: number) => void;
   onToast: (msg: string) => void;
 }
@@ -33,6 +34,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
   onNext,
   hasPrev,
   hasNext,
+  modalOpen = false,
   onContextMenuImage,
   onToast,
 }) => {
@@ -54,6 +56,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
   }, [detail.id]);
 
   useEffect(() => {
+    if (modalOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (
         document.activeElement?.tagName === "INPUT" ||
@@ -67,7 +70,7 @@ export const ImageCanvas: React.FC<ImageCanvasProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onBackToGrid, onPrev, onNext, hasPrev, hasNext]);
+  }, [modalOpen, onBackToGrid, onPrev, onNext, hasPrev, hasNext]);
 
   useEffect(() => {
     const el = canvasRef.current;
